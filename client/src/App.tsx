@@ -8,6 +8,7 @@ import logoUrl from './assets/logo.png'
 import { CollectionView } from './components/CollectionView'
 import { ImportView } from './components/ImportView'
 import { LoginScreen } from './components/LoginScreen'
+import { PriceDate } from './components/PriceDate'
 import { PriceRefreshButton } from './components/PriceRefreshButton'
 import { SearchView } from './components/SearchView'
 import { DecksView } from './components/DecksView'
@@ -173,8 +174,11 @@ export default function App() {
             {/* Next to the totals it acts on, rather than only buried in Settings.
                 Reloads the collection when a run ends so the new prices appear
                 without anyone thinking to refresh the page. */}
-            <div className="mt-3 flex justify-end">
-              <PriceRefreshButton onFinished={refresh} compact />
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <PriceDate items={items} />
+              <div className="ml-auto">
+                <PriceRefreshButton onFinished={refresh} compact />
+              </div>
             </div>
           </div>
         )}

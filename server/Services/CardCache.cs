@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using CardVault.Data;
 
@@ -23,6 +24,34 @@ public sealed class CardCache(Db db)
         using var tx = conn.BeginTransaction();
         foreach (var card in cards) Upsert(conn, card, tx);
         tx.Commit();
+    }
+
+    private static string? Stored(SqliteConnection conn, SqliteTransaction? tx, string? id)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT payload FROM cards WHERE id = $id";
+        cmd.Parameters.AddWithValue("$id", id ?? "");
+        return cmd.ExecuteScalar() as string;
+    }
+
+    /// <summary>
+    /// The payload to store: the incoming card, but keeping the stored TCGplayer
+    /// prices when they are newer. Search and the set browser re-save cards from
+    /// pokemontcg.io, whose prices are older than the ones from TCGCSV.
+    /// </summary>
+    internal static string KeepNewerPrices(string? stored, JsonElement incoming)
+    {
+        if (stored is null) return incoming.GetRawText();
+
+        using var old = JsonDocument.Parse(stored);
+        var oldDate = Pricing.TcgUpdatedAt(old.RootElement);
+        if (oldDate is null || string.CompareOrdinal(oldDate, Pricing.TcgUpdatedAt(incoming) ?? "") <= 0)
+            return incoming.GetRawText();
+
+        var merged = JsonNode.Parse(incoming.GetRawText())!.AsObject();
+        merged["tcgplayer"] = JsonNode.Parse(old.RootElement.GetProperty("tcgplayer").GetRawText());
+        return merged.ToJsonString();
     }
 
     private static void Upsert(SqliteConnection conn, JsonElement card, SqliteTransaction? tx)
@@ -63,7 +92,7 @@ public sealed class CardCache(Db db)
         cmd.Parameters.AddWithValue("$releaseDate", (object?)Str(set, "releaseDate") ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$imageSmall", (object?)Str(images, "small") ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$imageLarge", (object?)Str(images, "large") ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$payload", card.GetRawText());
+        cmd.Parameters.AddWithValue("$payload", KeepNewerPrices(Stored(conn, tx, Str(card, "id")), card));
         cmd.Parameters.AddWithValue("$cachedAt", DateTime.UtcNow.ToString("o"));
         cmd.ExecuteNonQuery();
     }

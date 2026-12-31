@@ -65,7 +65,8 @@ public sealed class UnpricedTests : IDisposable
                 settings,
                 config,
                 NullLogger<UpdateChecker>.Instance,
-                "1.0.0-test"));
+                "1.0.0-test"),
+            new TcgCsvFeed(new HttpClient(), config, NullLogger<TcgCsvFeed>.Instance));
     }
 
     public void Dispose()
