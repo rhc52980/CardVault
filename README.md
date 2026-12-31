@@ -1,8 +1,9 @@
 # CardVault
 
 A self-hosted app for browsing, valuing and tracking a Pokémon TCG collection.
-Card artwork, set details, attack stats and market prices come from
-[pokemontcg.io](https://pokemontcg.io).
+Card artwork, set details and attack stats come from
+[pokemontcg.io](https://pokemontcg.io); TCGplayer market prices come from
+[TCGCSV](https://tcgcsv.com).
 
 [![Latest release](https://img.shields.io/github/v/release/rhc52980/CardVault)](https://github.com/rhc52980/CardVault/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/rhc52980/CardVault/total)](https://github.com/rhc52980/CardVault/releases)
@@ -324,11 +325,23 @@ for lightness, chroma, colourblind separation and contrast against the chart
 surface rather than picked by eye. A card with more than four priced printings
 shows the first four and says so.
 
+## Where prices come from
+
+TCGplayer prices are read from [TCGCSV](https://tcgcsv.com), a free daily mirror
+run by a third party. Each card is matched by set, collector number and name. A
+card that can't be matched keeps the price pokemontcg.io last gave it, with that
+price's own date.
+
+The line under the totals says how old your prices are, and warns when nothing
+has updated for more than a week. To stop CardVault contacting TCGCSV, set
+`CardVault:LivePrices` to `false` (environment variable
+`CardVault__LivePrices=false`).
+
 ## Refreshing prices
 
 Prices refresh automatically once a day. **Refresh prices**, on the dashboard and in
-**Settings**, asks for a fresh sweep right now — one API call per card with pacing
-between them, so a few thousand cards takes minutes.
+**Settings**, asks for a fresh sweep right now. A couple of thousand cards takes a minute or two;
+pokemontcg.io is only asked about cards that haven't been fetched from it yet.
 
 When some of those cards already have a price, a second button appears: **Fill in N
 missing**, naming the count. It asks only about the cards with no recorded price for

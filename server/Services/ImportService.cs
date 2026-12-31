@@ -865,7 +865,7 @@ public sealed class ImportService(
                 0, "", false, "That import was started against a different collection.")]);
 
         var outcomes = new List<CommitOutcome>();
-        var seeded = new List<string>();
+        var imported = new List<string>();
         var added = 0;
 
         foreach (var row in rows)
@@ -893,7 +893,6 @@ public sealed class ImportService(
                 }
 
                 cache.Upsert(payload.Value);
-                seeded.Add(row.CardId);
             }
 
             // Recorded on the first card that actually lands, so an import that adds
@@ -914,9 +913,9 @@ public sealed class ImportService(
                 importBatch: jobId);
 
             // Same as a single add: give each imported card a starting price point.
-            // A card seeded from the catalogue has no prices to record yet; the pass
-            // below is what fills those in.
+            // The pass below replaces it with today's, without holding up the commit.
             snapshots.RecordCurrentPrices(row.CardId);
+            imported.Add(row.CardId);
             outcomes.Add(new CommitOutcome(row.Index, row.CardId, true, null));
             added++;
         }
@@ -924,7 +923,7 @@ public sealed class ImportService(
         // One paced pass rather than one background task per card: a hundred-row batch
         // would otherwise open a hundred simultaneous connections to an API that
         // struggles with one.
-        snapshots.QueueEnrichMany(seeded);
+        snapshots.QueueEnrichMany([.. imported.Distinct()]);
 
         if (_jobs.TryGetValue(jobId, out var job)) job.State = "committed";
         return new CommitResult(added, outcomes);

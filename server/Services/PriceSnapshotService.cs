@@ -33,7 +33,8 @@ public sealed class PriceSnapshotService(
     // already runs once a day on its own. Before this it only ran when someone
     // happened to open Settings, so a vault nobody looked at for a week never
     // checked at all.
-    UpdateChecker updates) : BackgroundService
+    UpdateChecker updates,
+    TcgCsvFeed feed) : BackgroundService
 {
     private static readonly TimeSpan Interval = TimeSpan.FromHours(24);
 
@@ -125,10 +126,9 @@ public sealed class PriceSnapshotService(
     {
         try
         {
-            var card = await api.GetCardAsync(cardId, ct);
+            var (card, _) = await CurrentCardAsync(cardId, ct);
             if (card is null) return false;
 
-            cache.Upsert(card.Value);
             await RecordFromAllSourcesAsync(
                 cardId, card.Value, DateTime.UtcNow.ToString("yyyy-MM-dd"), ct);
             return true;
@@ -210,8 +210,6 @@ public sealed class PriceSnapshotService(
 
         try
         {
-        // One request per card. Batching with "id:a OR id:b" looks tempting but the
-        // API 500s on those queries, and the per-card endpoint is reliable.
         foreach (var id in cardIds)
         {
             ct.ThrowIfCancellationRequested();
@@ -237,11 +235,12 @@ public sealed class PriceSnapshotService(
             else
             {
                 JsonElement? card;
+                bool askedApi;
                 try
                 {
-                    card = await api.GetCardAsync(id, ct);
+                    (card, askedApi) = await CurrentCardAsync(id, ct);
                 }
-                catch (Exception e)
+                catch (Exception e) when (!ct.IsCancellationRequested)
                 {
                     // One bad card shouldn't abandon the rest of the collection.
                     log.LogWarning(e, "Could not refresh prices for {CardId}", id);
@@ -249,14 +248,13 @@ public sealed class PriceSnapshotService(
                 }
 
                 if (card is null) continue;
-                cache.Upsert(card.Value);
 
                 await RecordFromAllSourcesAsync(id, card.Value, today, ct);
                 captured++;
-            }
 
-            // Gentle pacing so a large collection doesn't trip the rate limit.
-            await Task.Delay(TimeSpan.FromMilliseconds(250), ct);
+                // Gentle pacing so a large collection doesn't trip the API's rate limit.
+                if (askedApi) await Task.Delay(TimeSpan.FromMilliseconds(250), ct);
+            }
         }
 
         return captured;
@@ -297,6 +295,49 @@ public sealed class PriceSnapshotService(
     }
 
     /// <summary>
+    /// The card with today's prices, saved to the cache, and whether pokemontcg.io
+    /// had to be asked. A card already fetched from there once only needs new prices,
+    /// which come from TCGCSV, so its flakiness no longer leaves prices unrefreshed.
+    /// </summary>
+    private async Task<(JsonElement? Card, bool AskedApi)> CurrentCardAsync(string cardId, CancellationToken ct)
+    {
+        JsonElement? stored = null;
+        if (cache.GetPayload(cardId) is { } payload)
+        {
+            using var doc = JsonDocument.Parse(payload);
+            stored = doc.RootElement.Clone();
+        }
+
+        if (stored is { } have && CameFromApi(have) && await feed.ApplyAsync(have, ct) is { } repriced)
+        {
+            cache.Upsert(repriced);
+            return (repriced, false);
+        }
+
+        JsonElement? fetched = null;
+        Exception? failure = null;
+        try { fetched = await api.GetCardAsync(cardId, ct); }
+        catch (Exception e) when (!ct.IsCancellationRequested) { failure = e; }
+
+        if ((fetched ?? stored) is not { } card) return failure is null ? (null, true) : throw failure;
+
+        var current = await feed.ApplyAsync(card, ct);
+
+        // Nothing new from either side: leave the cache alone rather than re-recording
+        // an old figure under today's date.
+        if (current is null && fetched is null) return failure is null ? (null, true) : throw failure;
+
+        cache.Upsert(current ?? card);
+        return (current ?? card, true);
+    }
+
+    /// <summary>Cards seeded from the offline catalogue carry neither block.</summary>
+    private static bool CameFromApi(JsonElement card)
+        => card.TryGetProperty("cardmarket", out _)
+           || (card.TryGetProperty("tcgplayer", out var t)
+               && t.ValueKind == JsonValueKind.Object && t.TryGetProperty("url", out _));
+
+    /// <summary>
     /// Writes today's prices for a single card straight from what's already cached.
     ///
     /// Called when a card is added so its chart has a point immediately. Without
@@ -304,6 +345,18 @@ public sealed class PriceSnapshotService(
     /// card added this morning would show an empty chart all day.
     /// </summary>
     public async Task RecordCurrentPricesAsync(string cardId, CancellationToken ct)
+    {
+        if (!CustomItemService.IsCustomId(cardId)
+            && cache.GetPayload(cardId) is { } stored)
+        {
+            using var old = JsonDocument.Parse(stored);
+            if (await feed.ApplyAsync(old.RootElement, ct) is { } current) cache.Upsert(current);
+        }
+
+        await RecordCachedPricesAsync(cardId, ct);
+    }
+
+    private async Task RecordCachedPricesAsync(string cardId, CancellationToken ct)
     {
         var payload = cache.GetPayload(cardId);
         if (payload is null) return;
@@ -330,7 +383,7 @@ public sealed class PriceSnapshotService(
             return;
         }
 
-        RecordCurrentPricesAsync(cardId, CancellationToken.None).GetAwaiter().GetResult();
+        RecordCachedPricesAsync(cardId, CancellationToken.None).GetAwaiter().GetResult();
     }
 
     /// <summary>

@@ -69,6 +69,15 @@ builder.Services.AddHttpClient<PokemonTcgClient>(c => c.Timeout = TimeSpan.FromS
 
 builder.Services.AddHttpClient<ImageCache>(c => c.Timeout = TimeSpan.FromSeconds(30));
 
+// Current TCGplayer prices. Registered as a singleton with its own client so the
+// downloaded price lists survive between cards instead of being fetched for each.
+builder.Services.AddSingleton(sp =>
+{
+    var client = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("CardVault/1.0 (+https://github.com/rhc52980/CardVault)");
+    return new TcgCsvFeed(client, sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<ILogger<TcgCsvFeed>>());
+});
+
 // Price sources. Registration order is the preference order used for valuation
 // when no source is chosen in Settings. Adding a market means adding a line here.
 builder.Services.AddSingleton<IPriceSource, TcgPlayerPriceSource>();
