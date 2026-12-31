@@ -94,6 +94,8 @@ builder.Services.AddSingleton<ScrydexClient>();
 builder.Services.AddSingleton<IPriceSource, EbayPriceSource>();
 
 builder.Services.AddSingleton<PriceSnapshotService>();
+builder.Services.AddSingleton(sp => new PriceHealth(
+    sp.GetRequiredService<Db>(), sp.GetRequiredService<VaultRegistry>(), version.Split('+')[0]));
 builder.Services.AddHostedService(sp => sp.GetRequiredService<PriceSnapshotService>());
 builder.Services.AddSingleton<ImportBatchService>();
 builder.Services.AddSingleton<ImportService>();
@@ -245,7 +247,9 @@ app.Use(async (ctx, next) =>
     var path = ctx.Request.Path;
 
     var isProtected = path.StartsWithSegments("/api") || path.StartsWithSegments("/img");
-    var isAuthEndpoint = path.StartsWithSegments("/api/auth");
+    // Health is open too, so a monitor without a session can ask. It gives only the
+    // version and how old prices are.
+    var isAuthEndpoint = path.StartsWithSegments("/api/auth") || path.StartsWithSegments("/api/health");
 
     if (!auth.IsEnabled || !isProtected || isAuthEndpoint)
     {
@@ -657,6 +661,8 @@ app.MapPost("/api/collection/bulk/remove", (
 });
 
 // ------------------------------------------------------------ authentication
+
+app.MapGet("/api/health", (PriceHealth health) => Results.Ok(health.Check()));
 
 app.MapGet("/api/auth/status", (HttpContext ctx, AuthService auth) => Results.Ok(new
 {
