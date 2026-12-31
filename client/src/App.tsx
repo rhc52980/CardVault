@@ -138,7 +138,8 @@ export default function App() {
 
           <VaultSwitcher />
 
-          <nav className="flex rounded-xl border border-edge bg-surface p-1">
+          {/* Six across is wider than a phone, so there they sit three to a row. */}
+          <nav className="grid w-full grid-cols-3 rounded-xl border border-edge bg-surface p-1 sm:flex sm:w-auto">
             {(
               [
                 ['vault', 'My vault'],
@@ -152,7 +153,7 @@ export default function App() {
               <button
                 key={key}
                 onClick={() => setTab(key)}
-                className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
+                className={`min-h-11 rounded-lg px-4 py-2 text-sm font-medium transition sm:min-h-0 ${
                   tab === key ? 'bg-arc text-white shadow' : 'text-mute hover:text-bright'
                 }`}
               >
