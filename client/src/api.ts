@@ -81,6 +81,11 @@ export const api = {
     return fetch(`/api/search?${params}`, { signal }).then(json<SearchResponse>)
   },
 
+  /** Jumbo cards, by name, number or a pasted TCGplayer link. */
+  searchJumbo(query: string, signal?: AbortSignal) {
+    return fetch(`/api/search/jumbo?${new URLSearchParams({ q: query })}`, { signal }).then(json<SearchResponse>)
+  },
+
   card(id: string) {
     return fetch(`/api/cards/${encodeURIComponent(id)}`).then(json<FullCard>)
   },

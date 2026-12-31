@@ -9,7 +9,7 @@ namespace CardVault.Services;
 /// Set metadata and completion tracking. Sets come from the catalogue and are mirrored
 /// into each collection's database, so completion is computed entirely from local data.
 /// </summary>
-public sealed class SetsService(Db db, CatalogueService catalogue, CardCache cache, TcgCsvFeed feed)
+public sealed class SetsService(Db db, CatalogueService catalogue, CardCache cache)
 {
     /// <summary>All sets with your completion against each.</summary>
     public List<SetSummary> List()
@@ -30,35 +30,22 @@ public sealed class SetsService(Db db, CatalogueService catalogue, CardCache cac
     /// Every card in a set, flagged with how many you own. This is the binder page:
     /// the full checklist, not just what you have.
     /// </summary>
-    public async Task<List<SetCard>> CardsInSetAsync(string setId, CancellationToken ct)
+    public List<SetCard> CardsInSet(string setId)
     {
-        var cards = catalogue.PayloadsInSet(setId).ToDictionary(c => c.Id, c => c.Payload);
-
-        // What we've already priced wins over the catalogue's priceless copy.
-        foreach (var payload in cache.FindPayloads(setId, null, null, limit: 1000))
-        {
-            using var doc = JsonDocument.Parse(payload);
-            if (Text(doc.RootElement, "id") is { } id) cards[id] = payload;
-        }
-
-        var repriced = new List<JsonElement>();
-        foreach (var (id, payload) in cards.ToList())
-        {
-            using var doc = JsonDocument.Parse(payload);
-            if (!Pricing.IsStale(doc.RootElement)) continue;
-
-            if (await feed.ApplyAsync(doc.RootElement, ct) is { } current)
+        var cards = catalogue.PayloadsInSet(setId)
+            .Select(c =>
             {
-                repriced.Add(current);
-                cards[id] = current.GetRawText();
-            }
-        }
+                using var doc = JsonDocument.Parse(c.Payload);
+                return cache.Latest(doc.RootElement).GetRawText();
+            })
+            .ToList();
 
-        if (repriced.Count > 0) cache.UpsertMany(repriced);
+        // Before the catalogue holds whole cards, show what has been cached.
+        if (cards.Count == 0) cards = cache.FindPayloads(setId, null, null, limit: 1000);
 
         var owned = OwnedByCard();
 
-        return cards.Values
+        return cards
             .Select(p => ToSetCard(p, owned))
             .OrderBy(c => c.NumberSort)
             .ThenBy(c => c.Number, StringComparer.OrdinalIgnoreCase)

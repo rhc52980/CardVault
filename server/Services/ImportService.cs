@@ -16,6 +16,7 @@ namespace CardVault.Services;
 public sealed class ImportService(
     CardCache cache,
     CatalogueService catalogue,
+    JumboCards jumbo,
     CollectionService collection,
     PriceSnapshotService snapshots,
     ImportBatchService batches,
@@ -150,6 +151,7 @@ public sealed class ImportService(
             {
                 var row = BuildRow(i, dataRows[i], map);
                 ct.ThrowIfCancellationRequested();
+                await HoldIfJumboAsync(row.CardId, ct);
                 Resolve(row);
                 job.Rows.Add(row);
                 job.Processed = i + 1;
@@ -308,6 +310,15 @@ public sealed class ImportService(
             return;
         }
 
+        // Many jumbos share a name and number with a regular card, so only the id
+        // tells them apart. Matching on the rest would import the regular one.
+        if (string.Equals(row.SetName, "Jumbo Cards", StringComparison.OrdinalIgnoreCase))
+        {
+            row.Status = ImportStatus.NotFound;
+            row.Message = "Jumbo cards are imported by Card ID. Without one, add the card from Add cards.";
+            return;
+        }
+
         // 2. The cards already priced, then the whole catalogue.
         //
         // Only when the row says something about which card it means beyond a bare
@@ -462,6 +473,24 @@ public sealed class ImportService(
         var found = setCode is null ? [] : catalogue.Lookup(setCode: setCode, number: number);
         if (found.Count == 0 && setName is not null) found = catalogue.Lookup(setName: setName, number: number);
         return found.Select(ToCandidate).ToList();
+    }
+
+    /// <summary>
+    /// A jumbo card isn't in the catalogue, so a row naming one (from your own export,
+    /// say) needs it fetched before it can resolve.
+    /// </summary>
+    private async Task HoldIfJumboAsync(string? cardId, CancellationToken ct)
+    {
+        if (JumboCards.ProductId(cardId) is null || cache.Has(cardId!)) return;
+
+        try
+        {
+            if (await jumbo.CardAsync(cardId!, ct) is { } card) cache.Upsert(card);
+        }
+        catch (HttpRequestException e)
+        {
+            log.LogWarning(e, "Could not look up {CardId}; the row will show as not found", cardId);
+        }
     }
 
     /// <summary>One card by id: the payloads we hold, then the catalogue.</summary>

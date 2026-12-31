@@ -135,6 +135,7 @@ builder.Services.AddSingleton<ExportService>();
 // The optional offline catalogue. Singleton because a download runs in the
 // background and its progress has to survive between polls.
 builder.Services.AddSingleton<CatalogueService>();
+builder.Services.AddSingleton<JumboCards>();
 builder.Services.AddHostedService<CardDataRefresher>();
 builder.Services.AddHttpClient<CustomItemService>(c => c.Timeout = TimeSpan.FromSeconds(30));
 
@@ -263,10 +264,7 @@ app.Use(async (ctx, next) =>
 
 // ---------------------------------------------------------------- card search
 
-const int PricedSetsPerSearch = 4;
-
 app.MapGet("/api/search", async (
-    TcgCsvFeed feed,
     CardCache cache,
     CollectionService collection,
     WantsService wants,
@@ -291,30 +289,11 @@ app.MapGet("/api/search", async (
     var number = Math.Max(1, page);
     var found = catalogue.Search(intent, size, (number - 1) * size);
 
+    // Priced already: the whole card list is priced daily.
     var cards = new List<JsonElement>();
     foreach (var match in found)
     {
-        if (cache.GetPayload(match.Id) is { } cached)
-        {
-            using var doc = JsonDocument.Parse(cached);
-            cards.Add(doc.RootElement.Clone());
-        }
-        else if (catalogue.Payload(match.Id) is { } listed)
-        {
-            cards.Add(listed);
-        }
-    }
-
-    // Current prices for the newest few sets in the results. Each set costs two
-    // requests the first time, so a name that spans dozens of them stays quick by
-    // leaving the older ones unpriced until the card is opened.
-    var pricedSets = found.Select(c => c.SetId).Distinct().Take(PricedSetsPerSearch).ToHashSet();
-    for (var i = 0; i < cards.Count; i++)
-    {
-        if (!Pricing.IsStale(cards[i]) || !pricedSets.Contains(SetIdOf(cards[i]))) continue;
-        if (await feed.ApplyAsync(cards[i], ct) is not { } current) continue;
-        cache.Upsert(current);
-        cards[i] = current;
+        if (catalogue.Payload(match.Id) is { } listed) cards.Add(cache.Latest(listed));
     }
 
     // So the UI can badge results you already own or are hunting for.
@@ -332,34 +311,37 @@ app.MapGet("/api/search", async (
 });
 
 app.MapGet("/api/cards/{id}", async (
-    string id, CatalogueService catalogue, CardCache cache, TcgCsvFeed feed, CancellationToken ct) =>
+    string id, CatalogueService catalogue, CardCache cache, JumboCards jumbo, CancellationToken ct) =>
 {
-    JsonElement card;
-    if (cache.GetPayload(id) is { } payload)
-    {
-        // A custom item only ever exists here, and has nothing to reprice.
-        if (CustomItemService.IsCustomId(id)) return Results.Content(payload, "application/json");
+    if (catalogue.Payload(id) is { } listed)
+        return Results.Content(cache.Latest(listed).GetRawText(), "application/json");
 
-        using var doc = JsonDocument.Parse(payload);
-        card = doc.RootElement.Clone();
-    }
-    else if (catalogue.Payload(id) is { } listed)
-    {
-        card = listed;
-        cache.Upsert(card);
-    }
-    else
-    {
-        return Results.NotFound();
-    }
+    // Custom items and jumbo cards aren't in the catalogue.
+    if (cache.GetPayload(id) is { } held) return Results.Content(held, "application/json");
+    if (await jumbo.CardAsync(id, ct) is { } card) return Results.Content(card.GetRawText(), "application/json");
 
-    if (Pricing.IsStale(card) && await feed.ApplyAsync(card, ct) is { } current)
-    {
-        cache.Upsert(current);
-        card = current;
-    }
+    return Results.NotFound();
+});
 
-    return Results.Content(card.GetRawText(), "application/json");
+app.MapGet("/api/search/jumbo", async (
+    JumboCards jumbo, TcgCsvFeed feed, CollectionService collection, WantsService wants,
+    CancellationToken ct, string? q = null) =>
+{
+    if (!feed.Enabled)
+        return Results.BadRequest(new { error = "Jumbo cards come from the price list, which is switched off." });
+
+    var found = await jumbo.SearchAsync(q ?? "", ct);
+    var owned = collection.List()
+        .GroupBy(i => i.CardId)
+        .ToDictionary(g => g.Key, g => g.Sum(i => i.Quantity));
+    var wanted = wants.WantedIds();
+
+    return Results.Ok(new
+    {
+        data = found.Take(36).Select(c => Summarize(c, owned, wanted)).ToList(),
+        totalCount = found.Count,
+        page = 1,
+    });
 });
 
 // ------------------------------------------------------- sets & set completion
@@ -380,9 +362,9 @@ app.MapGet("/api/cards/{id}/history", (
 
 app.MapGet("/api/sets", (SetsService sets) => Results.Ok(sets.List()));
 
-app.MapGet("/api/sets/{setId}/cards", async (string setId, SetsService sets, CancellationToken ct) =>
+app.MapGet("/api/sets/{setId}/cards", (string setId, SetsService sets) =>
 {
-    var cards = await sets.CardsInSetAsync(setId, ct);
+    var cards = sets.CardsInSet(setId);
     return cards.Count == 0 ? Results.NotFound(new { error = $"No cards found for set '{setId}'." }) : Results.Ok(cards);
 });
 
@@ -397,6 +379,7 @@ app.MapPost("/api/collection", async (
     CollectionService collection,
     CatalogueService catalogue,
     CardCache cache,
+    JumboCards jumbo,
     PriceSnapshotService snapshots,
     CancellationToken ct) =>
 {
@@ -405,7 +388,7 @@ app.MapPost("/api/collection", async (
     // The card must exist locally before we can join against it for prices.
     if (!cache.Has(req.CardId))
     {
-        if (catalogue.Payload(req.CardId) is not { } listed)
+        if ((catalogue.Payload(req.CardId) ?? await jumbo.CardAsync(req.CardId, ct)) is not { } listed)
             return Results.NotFound(new { error = $"Unknown card '{req.CardId}'" });
         cache.Upsert(listed);
     }
@@ -737,14 +720,14 @@ app.MapPost("/api/auth/sessions/revoke-others", (HttpContext ctx, AuthService au
 app.MapGet("/api/wants", (WantsService wants) => Results.Ok(wants.List()));
 
 app.MapPost("/api/wants", async (
-    AddWantRequest req, WantsService wants, CardCache cache, CatalogueService catalogue,
+    AddWantRequest req, WantsService wants, CardCache cache, CatalogueService catalogue, JumboCards jumbo,
     PriceSnapshotService snapshots, CancellationToken ct) =>
 {
     if (string.IsNullOrWhiteSpace(req.CardId)) return Results.BadRequest(new { error = "cardId is required" });
 
     if (!cache.Has(req.CardId))
     {
-        if (catalogue.Payload(req.CardId) is not { } listed)
+        if ((catalogue.Payload(req.CardId) ?? await jumbo.CardAsync(req.CardId, ct)) is not { } listed)
             return Results.NotFound(new { error = $"Unknown card '{req.CardId}'" });
         cache.Upsert(listed);
     }
@@ -1178,12 +1161,6 @@ static void IssueSessionCookie(HttpContext ctx, AuthService auth)
 }
 
 static string ClientKey(HttpContext ctx) => ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-
-static string? SetIdOf(JsonElement card)
-    => card.TryGetProperty("set", out var set) && set.ValueKind == JsonValueKind.Object
-       && set.TryGetProperty("id", out var id)
-        ? id.GetString()
-        : null;
 
 static object Summarize(JsonElement card, IReadOnlyDictionary<string, int> owned, IReadOnlySet<string> wanted)
 {

@@ -6,6 +6,8 @@ import { CardTile } from './CardTile'
 
 export function SearchView({ onCollectionChanged }: { onCollectionChanged: () => void }) {
   const [query, setQuery] = useState('')
+  /** Oversized cards are searched separately: they aren't in the card list. */
+  const [jumbo, setJumbo] = useState(false)
   const [results, setResults] = useState<SearchCard[]>([])
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(false)
@@ -42,8 +44,7 @@ export function SearchView({ onCollectionChanged }: { onCollectionChanged: () =>
     const timer = setTimeout(() => {
       setLoading(true)
       setError(null)
-      api
-        .search(term, 1, 36, controller.signal)
+      ;(jumbo ? api.searchJumbo(term, controller.signal) : api.search(term, 1, 36, controller.signal))
         .then((res) => {
           setResults(res.data)
           setTotal(res.totalCount)
@@ -59,11 +60,34 @@ export function SearchView({ onCollectionChanged }: { onCollectionChanged: () =>
       controller.abort()
       clearTimeout(timer)
     }
-  }, [query])
+  }, [query, jumbo])
 
   return (
     <div className="space-y-5">
       <div>
+        <div role="group" aria-label="Card size" className="mb-3 inline-flex rounded-lg border border-edge p-1">
+          {[false, true].map((big) => (
+            <button
+              key={String(big)}
+              aria-pressed={jumbo === big}
+              onClick={() => {
+                if (jumbo !== big) {
+                  setJumbo(big)
+                  setResults([])
+                  setTotal(0)
+                  setError(null)
+                }
+                inputRef.current?.focus()
+              }}
+              className={`min-h-11 rounded-md px-4 py-1.5 text-sm transition sm:min-h-0 ${
+                jumbo === big ? 'bg-arc font-medium text-white' : 'text-mute hover:text-bright'
+              }`}
+            >
+              {big ? 'Jumbo cards' : 'Regular cards'}
+            </button>
+          ))}
+        </div>
+
         <div className="relative">
           <span className="absolute top-1/2 left-4 -translate-y-1/2 text-mute">⌕</span>
           <input
@@ -78,7 +102,12 @@ export function SearchView({ onCollectionChanged }: { onCollectionChanged: () =>
                 setTotal(0)
               }
             }}
-            placeholder="Card name, or the number off the card — “charizard”, “045094”, “45 094”"
+            aria-label={jumbo ? 'Search jumbo cards' : 'Search cards'}
+            placeholder={
+              jumbo
+                ? 'Jumbo card name or number, or paste its TCGplayer link'
+                : 'Card name, or the number off the card — “charizard”, “045094”, “45 094”'
+            }
             className="w-full rounded-xl border border-edge bg-surface py-3.5 pr-11 pl-11 text-bright placeholder:text-mute/70 focus:border-arc focus:ring-1 focus:ring-arc focus:outline-none"
           />
           {query && (
@@ -97,14 +126,21 @@ export function SearchView({ onCollectionChanged }: { onCollectionChanged: () =>
             </button>
           )}
         </div>
-        <p className="mt-2 text-xs text-mute">
-          Type the number off the card and the denominator picks the set for you. Any of{' '}
-          <code className="text-arc">045/094</code>, <code className="text-arc">45/094</code>,{' '}
-          <code className="text-arc">45 094</code> or just <code className="text-arc">045094</code>{' '}
-          find the same card — separator optional, leading zeros optional.{' '}
-          <code className="text-arc">4</code> searches by number alone,{' '}
-          <code className="text-arc">charizard 4</code> combines both.
-        </p>
+        {jumbo ? (
+          <p className="mt-2 text-xs text-mute">
+            The oversized cards TCGplayer sells. They're priced like any other card and don't count
+            towards set completion.
+          </p>
+        ) : (
+          <p className="mt-2 text-xs text-mute">
+            Type the number off the card and the denominator picks the set for you. Any of{' '}
+            <code className="text-arc">045/094</code>, <code className="text-arc">45/094</code>,{' '}
+            <code className="text-arc">45 094</code> or just <code className="text-arc">045094</code>{' '}
+            find the same card — separator optional, leading zeros optional.{' '}
+            <code className="text-arc">4</code> searches by number alone,{' '}
+            <code className="text-arc">charizard 4</code> combines both.
+          </p>
+        )}
         <p className="mt-1 text-xs text-mute">
           The box empties itself once a card is added, so you can go straight into the next one.
           Escape clears it too.
@@ -180,16 +216,19 @@ export function SearchView({ onCollectionChanged }: { onCollectionChanged: () =>
 
       {!loading && query.trim().length >= 2 && results.length === 0 && !error && (
         <div className="panel rounded-xl px-6 py-12 text-center">
-          <p className="text-mute">No cards matched “{query.trim()}”.</p>
+          <p className="text-mute">
+            No {jumbo ? 'jumbo ' : ''}cards matched “{query.trim()}”.
+          </p>
         </div>
       )}
 
       {query.trim().length < 2 && (
         <div className="panel rounded-xl px-6 py-16 text-center">
-          <p className="text-lg text-bright">Find a card to add</p>
+          <p className="text-lg text-bright">Find a {jumbo ? 'jumbo ' : ''}card to add</p>
           <p className="mx-auto mt-2 max-w-md text-sm text-mute">
-            Search the full Pokémon TCG catalogue by name, then pick the printing and condition you
-            own. Prices and artwork come along automatically.
+            {jumbo
+              ? 'Search by name or number, or paste the card’s TCGplayer link.'
+              : 'Search the full Pokémon TCG catalogue by name, then pick the printing and condition you own. Prices and artwork come along automatically.'}
           </p>
         </div>
       )}

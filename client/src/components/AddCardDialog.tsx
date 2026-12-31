@@ -165,14 +165,14 @@ export function AddCardDialog({
             )}
           </div>
 
-          <div>
+          <div className="col-span-2 sm:col-span-1">
             <label className={label} htmlFor="grade">
               Grade <span className="normal-case">(optional)</span>
             </label>
             <div className="flex gap-2">
               <select
                 aria-label="Grading company"
-                className={`${field} w-24 shrink-0`}
+                className={`${field} w-24! shrink-0`}
                 value={gradeCompany}
                 onChange={(e) => setGradeCompany(e.target.value)}
               >
@@ -185,7 +185,7 @@ export function AddCardDialog({
               </select>
               <input
                 id="grade"
-                className={field}
+                className={`${field} min-w-0`}
                 placeholder={gradeCompany ? '9.5' : 'Ungraded'}
                 value={grade}
                 onChange={(e) => setGrade(e.target.value)}

@@ -133,4 +133,86 @@ public sealed class CardDataTests : IDisposable
         var today = DateTime.UtcNow.ToString("yyyy/MM/dd", System.Globalization.CultureInfo.InvariantCulture);
         Assert.True(source.CanPrice("x", Json("{\"cardmarket\":{\"updatedAt\":\"" + today + "\",\"prices\":{}}}")));
     }
+
+    [Fact]
+    public void Stored_prices_come_with_the_card()
+    {
+        _catalogue.SavePrices(new Dictionary<string, string>
+        {
+            ["sv2-4"] = """{"updatedAt":"2026/12/30","prices":{"normal":{"market":0.25}}}""",
+        });
+
+        Assert.Equal(0.25, Pricing.ForVariant(_catalogue.Payload("sv2-4")!.Value, "normal").Market);
+        Assert.Contains("0.25", Assert.Single(_catalogue.PayloadsInSet("sv2")).Payload);
+        // Card details alone stay price-free, so a refresh can't file a stored figure as new.
+        Assert.False(_catalogue.StoredPayload("sv2-4")!.Value.TryGetProperty("tcgplayer", out _));
+    }
+
+    [Theory]
+    [InlineData("2026/10/15", 0.25)] // the held price is older: today's wins
+    [InlineData("2026/12/30", 9.0)]  // same day: the one already held stands
+    public void The_newer_of_the_two_prices_is_shown(string heldDate, double expected)
+    {
+        _catalogue.SavePrices(new Dictionary<string, string>
+        {
+            ["sv2-4"] = """{"updatedAt":"2026/12/30","prices":{"normal":{"market":0.25}}}""",
+        });
+        _cache.Upsert(Json($$"""
+            {"id":"sv2-4","name":"Sprigatito","tcgplayer":{"updatedAt":"{{heldDate}}","prices":{"normal":{"market":9} } } }
+            """));
+
+        var shown = _cache.Latest(_catalogue.Payload("sv2-4")!.Value);
+
+        Assert.Equal(expected, Pricing.ForVariant(shown, "normal").Market);
+    }
+
+    private static readonly FeedProduct[] Jumbos =
+    [
+        new(531864, "Iron Valiant ex - 068", "068",
+            new Dictionary<string, PriceSet> { ["holofoil"] = new(1.78, 1, 2, 3) }, "Promo"),
+        new(100, "Pikachu", "58/102", new Dictionary<string, PriceSet>()),
+    ];
+
+    [Theory]
+    [InlineData("iron valiant", 531864)]
+    [InlineData("iron valiant 68", 531864)]
+    [InlineData("068", 531864)]
+    [InlineData("58/102", 100)]
+    [InlineData("https://www.tcgplayer.com/product/531864/pokemon-jumbo-cards-iron-valiant-ex-068?Language=English&page=1", 531864)]
+    public void Jumbo_cards_are_found_by_name_number_or_link(string typed, int product)
+        => Assert.Equal(product, Assert.Single(JumboCards.Matching(Jumbos, typed)).ProductId);
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("https://www.tcgplayer.com/product/999/not-a-jumbo")]
+    public void Anything_else_finds_no_jumbo(string typed)
+        => Assert.Empty(JumboCards.Matching(Jumbos, typed));
+
+    [Fact]
+    public void A_jumbo_card_carries_its_price_and_an_id_that_says_what_it_is()
+    {
+        var card = JumboCards.Card(Jumbos[0], "2026/12/30");
+
+        Assert.Equal("jumbo-531864", card.GetProperty("id").GetString());
+        Assert.Equal("Iron Valiant ex", card.GetProperty("name").GetString());
+        Assert.Equal("68", card.GetProperty("number").GetString());
+        Assert.Equal(1.78, Pricing.ForVariant(card, "holofoil").Market);
+        Assert.Equal(531864, JumboCards.ProductId("jumbo-531864"));
+        Assert.Null(JumboCards.ProductId("sv2-4"));
+    }
+
+    [Theory]
+    [InlineData("Luxray ex - 068/167 (Meddling Sparks Premium Collection)", "Luxray ex (Meddling Sparks Premium Collection)")]
+    [InlineData("Charizard ex - 054", "Charizard ex")]
+    [InlineData("Porygon-Z", "Porygon-Z")]
+    public void The_number_is_left_out_of_a_jumbo_name(string listed, string shown)
+        => Assert.Equal(shown, TcgCsvFeed.WithoutNumber(listed));
+
+    [Fact]
+    public void A_jumbo_card_is_never_offered_for_a_number_on_an_import_row()
+    {
+        _cache.Upsert(JumboCards.Card(Jumbos[1], "2026/12/30"));
+
+        Assert.Empty(_cache.FindPayloads(null, "58", "Pikachu"));
+    }
 }

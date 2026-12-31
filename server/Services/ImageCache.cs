@@ -76,10 +76,8 @@ public sealed class ImageCache(
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT json_extract(payload, '$.tcgplayer.productId') FROM cards WHERE id = $id";
         cmd.Parameters.AddWithValue("$id", cardId);
-        var dimensions = size == "large" ? "in_1000x1000" : "200w";
-        return cmd.ExecuteScalar() is long product
-            ? $"https://tcgplayer-cdn.tcgplayer.com/product/{product}_{dimensions}.jpg"
-            : null;
+        var product = cmd.ExecuteScalar() is long held ? (int)held : JumboCards.ProductId(cardId);
+        return product is { } id ? JumboCards.ImageUrl(id, size) : null;
     }
 
     private string? RemoteUrl(string cardId, string size)
