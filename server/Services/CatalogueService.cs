@@ -6,19 +6,15 @@ using SkiaSharp;
 namespace CardVault.Services;
 
 /// <summary>
-/// An optional offline copy of the card catalogue.
+/// The card catalogue: every English set and card, downloaded from the
+/// pokemon-tcg-data repository and searched on this machine.
 ///
-/// pokemontcg.io is slow and unreliable in a way that lands squarely on the worst
-/// possible moment: you're holding a card, you type its number, and you wait — a
-/// measured average of ten seconds on the searches that answered at all, with
-/// two-thirds returning 500s. Prices can afford that, because they're fetched by a
-/// background job once a day. Identifying a card cannot.
+/// This is where card data comes from. It used to come from the pokemontcg.io API,
+/// which shuts down in 2027; the repository holds the same cards under the same ids.
+/// It carries no prices — those come from <see cref="TcgCsvFeed"/>.
 ///
-/// So the catalogue is downloaded once from the pokemon-tcg-data repository and
-/// searched locally. It carries no prices and structurally cannot: there is no
-/// price block anywhere in the source data. Nothing here has an opinion about what
-/// a card is worth — that stays with the price sources, hitting the network on
-/// their own schedule.
+/// The data is the same for everyone in the house, so it lives in the first
+/// collection's database whichever collection is open.
 /// </summary>
 public sealed class CatalogueService(
     Db db,
@@ -28,8 +24,8 @@ public sealed class CatalogueService(
     ILogger<CatalogueService> log)
 {
     private const string DataBase = "https://raw.githubusercontent.com/PokemonTCG/pokemon-tcg-data/master";
-    private const string EnabledSetting = "catalogue_enabled";
     private const string DownloadedAtSetting = "catalogue_downloaded_at";
+    private static readonly TimeSpan StaleAfter = TimeSpan.FromDays(7);
 
     /// <summary>
     /// Concurrent image fetches. Six is brisk without being rude to a CDN we're
@@ -48,26 +44,19 @@ public sealed class CatalogueService(
     private CancellationTokenSource? _cancellation;
     private CatalogueProgress? _progress;
 
-    /// <summary>
-    /// Whether the add-cards flow should prefer the local copy. Off unless it's both
-    /// switched on and actually downloaded, so enabling it early can't produce a
-    /// search box that finds nothing.
-    /// </summary>
-    public bool IsUsable => settings.Get(EnabledSetting) == "1" && CardCount() > 0;
+    /// <summary>Whether there is anything to search yet. False only before the first download.</summary>
+    public bool IsUsable => CardCount() > 0;
 
     public bool IsRunning => _progress is { State: "sets" or "images" };
-
-    public void SetEnabled(bool enabled) => settings.Set(EnabledSetting, enabled ? "1" : "0");
 
     public CatalogueStatus Status()
     {
         var (images, bytes) = ImageStats();
         return new CatalogueStatus(
-            Enabled: settings.Get(EnabledSetting) == "1",
             Cards: CardCount(),
             Images: images,
             ImageBytes: bytes,
-            DownloadedAt: settings.Get(DownloadedAtSetting),
+            DownloadedAt: DownloadedAt(),
             Progress: _progress);
     }
 
@@ -98,6 +87,34 @@ public sealed class CatalogueService(
         lock (_lock) { _cancellation?.Cancel(); }
     }
 
+    /// <summary>
+    /// Starts a download when the copy is missing, a week old, or from a version that
+    /// didn't keep the whole card. Pictures are topped up only if they were wanted before.
+    /// </summary>
+    public bool RefreshIfStale()
+    {
+        var stale = !DateTime.TryParse(DownloadedAt(), null, System.Globalization.DateTimeStyles.RoundtripKind, out var at)
+                    || DateTime.UtcNow - at > StaleAfter
+                    || Count("SELECT COUNT(*) FROM catalogue WHERE payload IS NULL") > 0;
+
+        return stale && Start(includeImages: ImageStats().Count > 0);
+    }
+
+    private string? DownloadedAt()
+    {
+        string? value = null;
+        CurrentVault.With(CurrentVault.Default, () => value = settings.Get(DownloadedAtSetting));
+        return value;
+    }
+
+    /// <summary>A connection to the first collection's database, where the catalogue lives.</summary>
+    private Microsoft.Data.Sqlite.SqliteConnection Open()
+    {
+        Microsoft.Data.Sqlite.SqliteConnection? conn = null;
+        CurrentVault.With(CurrentVault.Default, () => conn = db.Open());
+        return conn!;
+    }
+
     private async Task RunAsync(bool includeImages, CancellationToken ct)
     {
         try
@@ -105,7 +122,8 @@ public sealed class CatalogueService(
             await DownloadMetadataAsync(ct);
             if (includeImages) await DownloadImagesAsync(ct);
 
-            settings.Set(DownloadedAtSetting, DateTime.UtcNow.ToString("o"));
+            CurrentVault.With(CurrentVault.Default,
+                () => settings.Set(DownloadedAtSetting, DateTime.UtcNow.ToString("o")));
             _progress = _progress! with { State = "done", Detail = "Finished" };
             log.LogInformation("Catalogue download finished: {Cards} cards", CardCount());
         }
@@ -174,9 +192,9 @@ public sealed class CatalogueService(
     }
 
     /// <summary>One transaction per set — 174 commits rather than 20,000.</summary>
-    private void UpsertSet(string setId, JsonElement set, JsonElement cards)
+    internal void UpsertSet(string setId, JsonElement set, JsonElement cards)
     {
-        using var conn = db.Open();
+        using var conn = Open();
         using var tx = conn.BeginTransaction();
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
@@ -185,20 +203,21 @@ public sealed class CatalogueService(
         // orphan artwork that's already on disk.
         cmd.CommandText = """
             INSERT INTO catalogue (id, name, set_id, set_name, set_series, number, printed_total,
-                                   rarity, supertype, subtypes, types, artist, release_date, image_url)
+                                   rarity, supertype, subtypes, types, artist, release_date, image_url, payload)
             VALUES ($id, $name, $setId, $setName, $setSeries, $number, $printedTotal,
-                    $rarity, $supertype, $subtypes, $types, $artist, $releaseDate, $imageUrl)
+                    $rarity, $supertype, $subtypes, $types, $artist, $releaseDate, $imageUrl, $payload)
             ON CONFLICT(id) DO UPDATE SET
                 name=excluded.name, set_name=excluded.set_name, set_series=excluded.set_series,
                 number=excluded.number, printed_total=excluded.printed_total, rarity=excluded.rarity,
                 supertype=excluded.supertype, subtypes=excluded.subtypes, types=excluded.types,
-                artist=excluded.artist, release_date=excluded.release_date, image_url=excluded.image_url
+                artist=excluded.artist, release_date=excluded.release_date, image_url=excluded.image_url,
+                payload=excluded.payload
             """;
 
         var p = cmd.Parameters;
         foreach (var key in new[] { "$id", "$name", "$setId", "$setName", "$setSeries", "$number",
                                     "$printedTotal", "$rarity", "$supertype", "$subtypes", "$types",
-                                    "$artist", "$releaseDate", "$imageUrl" })
+                                    "$artist", "$releaseDate", "$imageUrl", "$payload" })
             p.AddWithValue(key, DBNull.Value);
 
         var setName = Str(set, "name");
@@ -224,11 +243,23 @@ public sealed class CatalogueService(
             p["$artist"].Value = (object?)Str(card, "artist") ?? DBNull.Value;
             p["$releaseDate"].Value = (object?)releaseDate ?? DBNull.Value;
             p["$imageUrl"].Value = (object?)ImageUrl(card) ?? DBNull.Value;
+            p["$payload"].Value = WithSet(card, set);
 
             cmd.ExecuteNonQuery();
         }
 
         tx.Commit();
+    }
+
+    /// <summary>
+    /// The card with its set folded in under "set". The bulk files keep the two apart,
+    /// and everything that reads a stored card expects them together.
+    /// </summary>
+    internal static string WithSet(JsonElement card, JsonElement set)
+    {
+        var merged = System.Text.Json.Nodes.JsonNode.Parse(card.GetRawText())!.AsObject();
+        merged["set"] = System.Text.Json.Nodes.JsonNode.Parse(set.GetRawText());
+        return merged.ToJsonString();
     }
 
     /// <summary>
@@ -325,27 +356,45 @@ public sealed class CatalogueService(
 
     // ---------------------------------------------------------------------- reading
 
+    private const string Columns = """
+        SELECT id, name, set_id, set_name, set_series, number, printed_total,
+               rarity, supertype, types, artist, release_date, has_image
+        FROM catalogue
+        """;
+
     /// <summary>
     /// Cards matching what was typed, straight from SQLite. Ordered by set date so
     /// the most recent printing of a card comes first, which is usually the one in
     /// your hand.
     /// </summary>
-    public List<CatalogueCard> Search(SearchIntent intent, int limit)
+    public List<CatalogueCard> Search(SearchIntent intent, int limit, int offset = 0)
     {
         if (SearchQuery.ToSql(intent) is not var (where, parameters)) return [];
+        return Read($"{Columns} WHERE {where} ORDER BY release_date DESC, name, id LIMIT $limit OFFSET $offset",
+            parameters, limit, offset);
+    }
 
-        using var conn = db.Open();
+    /// <summary>How many cards a search matches in all, for "showing the first N".</summary>
+    public int CountMatches(SearchIntent intent)
+    {
+        if (SearchQuery.ToSql(intent) is not var (where, parameters)) return 0;
+
+        using var conn = Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = $"""
-            SELECT id, name, set_id, set_name, set_series, number, printed_total,
-                   rarity, supertype, types, artist, release_date, has_image
-            FROM catalogue
-            WHERE {where}
-            ORDER BY release_date DESC, name
-            LIMIT $limit
-            """;
+        cmd.CommandText = $"SELECT COUNT(*) FROM catalogue WHERE {where}";
+        foreach (var (key, value) in parameters) cmd.Parameters.AddWithValue(key, value);
+        return Convert.ToInt32(cmd.ExecuteScalar());
+    }
+
+    private List<CatalogueCard> Read(
+        string sql, IReadOnlyDictionary<string, object> parameters, int limit, int offset = 0)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
         foreach (var (key, value) in parameters) cmd.Parameters.AddWithValue(key, value);
         cmd.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 250));
+        cmd.Parameters.AddWithValue("$offset", Math.Max(0, offset));
 
         var results = new List<CatalogueCard>();
         using var r = cmd.ExecuteReader();
@@ -374,7 +423,7 @@ public sealed class CatalogueService(
     /// </summary>
     public CatalogueCard? Get(string cardId)
     {
-        using var conn = db.Open();
+        using var conn = Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT id, name, set_id, set_name, set_series, number, printed_total,
@@ -428,8 +477,15 @@ public sealed class CatalogueService(
         return rows;
     }
 
+    /// <summary>Cards matching everything given, with no loosening. For import's more exact questions.</summary>
+    public List<CatalogueCard> Lookup(
+        string? setId = null, string? setCode = null, string? setName = null,
+        string? number = null, string? name = null, int? printedTotal = null, int limit = 60)
+        => FindCardsCore(setId, number, name, printedTotal, limit, setCode, setName);
+
     private List<CatalogueCard> FindCardsCore(
-        string? setId, string? number, string? name, int? printedTotal, int limit)
+        string? setId, string? number, string? name, int? printedTotal, int limit,
+        string? setCode = null, string? setName = null)
     {
         var clauses = new List<string>();
         var pars = new Dictionary<string, object>();
@@ -458,40 +514,81 @@ public sealed class CatalogueService(
             pars["$printedTotal"] = total;
         }
 
+        if (!string.IsNullOrWhiteSpace(setName))
+        {
+            clauses.Add("LOWER(set_name) = $setName");
+            pars["$setName"] = setName.Trim().ToLowerInvariant();
+        }
+
+        // The code printed in the corner of a modern card, e.g. "PAL".
+        if (!string.IsNullOrWhiteSpace(setCode))
+        {
+            clauses.Add("LOWER(json_extract(payload, '$.set.ptcgoCode')) = $setCode");
+            pars["$setCode"] = setCode.Trim().ToLowerInvariant();
+        }
+
         // Never answer an unconstrained question with the whole catalogue.
         if (clauses.Count == 0) return [];
 
-        using var conn = db.Open();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = $"""
-            SELECT id, name, set_id, set_name, set_series, number, printed_total,
-                   rarity, supertype, types, artist, release_date, has_image
-            FROM catalogue
-            WHERE {string.Join(" AND ", clauses)}
-            ORDER BY release_date DESC, name
-            LIMIT $limit
-            """;
-        foreach (var (key, value) in pars) cmd.Parameters.AddWithValue(key, value);
-        cmd.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 250));
-
-        var results = new List<CatalogueCard>();
-        using var r = cmd.ExecuteReader();
-        while (r.Read()) results.Add(Map(r));
-        return results;
+        return Read($"{Columns} WHERE {string.Join(" AND ", clauses)} ORDER BY release_date DESC, name LIMIT $limit",
+            pars, limit);
     }
 
     /// <summary>
-    /// An API-shaped payload for a catalogue card, so it can enter the collection
-    /// without the network being involved at all.
-    ///
-    /// Carries no price block, which is what keeps the promise: a card added this way
-    /// shows no price rather than a made-up one, until the daily refresh fetches the
-    /// real thing. The printing list is likewise absent here and guessed at the point
-    /// of display, since that's a presentation decision rather than something to bake
-    /// into stored data.
+    /// The full card as published, or null when it isn't held — an unknown id, or a
+    /// catalogue downloaded by a version that didn't keep the whole card.
     /// </summary>
-    public JsonElement? BuildPayload(string cardId)
+    public JsonElement? StoredPayload(string cardId)
     {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT payload FROM catalogue WHERE id = $id";
+        cmd.Parameters.AddWithValue("$id", cardId);
+        if (cmd.ExecuteScalar() is not string json) return null;
+
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
+    }
+
+    /// <summary>Every card in a set, as published.</summary>
+    public List<(string Id, string Payload)> PayloadsInSet(string setId)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id, payload FROM catalogue WHERE set_id = $setId COLLATE NOCASE AND payload IS NOT NULL";
+        cmd.Parameters.AddWithValue("$setId", setId);
+
+        var results = new List<(string, string)>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read()) results.Add((r.GetString(0), r.GetString(1)));
+        return results;
+    }
+
+    /// <summary>The set objects for every set in the catalogue.</summary>
+    public List<JsonElement> Sets()
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT json_extract(payload, '$.set') FROM catalogue WHERE payload IS NOT NULL GROUP BY set_id";
+
+        var sets = new List<JsonElement>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            using var doc = JsonDocument.Parse(r.GetString(0));
+            sets.Add(doc.RootElement.Clone());
+        }
+        return sets;
+    }
+
+    /// <summary>
+    /// The card ready to store. Falls back to what the catalogue's columns hold when the
+    /// whole card hasn't been downloaded yet, so adding still works mid-upgrade. It
+    /// carries no price; TCGCSV supplies that.
+    /// </summary>
+    public JsonElement? Payload(string cardId)
+    {
+        if (StoredPayload(cardId) is { } stored) return stored;
         if (Get(cardId) is not { } card) return null;
 
         var imageSmall = ImageUrlFor(cardId);
@@ -520,7 +617,7 @@ public sealed class CatalogueService(
 
     private string? ImageUrlFor(string cardId)
     {
-        using var conn = db.Open();
+        using var conn = Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT image_url FROM catalogue WHERE id = $id";
         cmd.Parameters.AddWithValue("$id", cardId);
@@ -571,39 +668,6 @@ public sealed class CatalogueService(
         return File.Exists(file) ? file : null;
     }
 
-    // --------------------------------------------------------------------- deleting
-
-    /// <summary>
-    /// Removes the catalogue entirely — rows, artwork and the record of when it was
-    /// taken. Nothing else references it, so this can't affect the cards you own or
-    /// their cached images, which live in a different table and a different folder.
-    /// </summary>
-    public void Delete()
-    {
-        Cancel();
-
-        using (var conn = db.Open())
-        using (var cmd = conn.CreateCommand())
-        {
-            cmd.CommandText = "DELETE FROM catalogue";
-            cmd.ExecuteNonQuery();
-        }
-
-        try
-        {
-            if (Directory.Exists(paths.CatalogueImagesDirectory))
-                Directory.Delete(paths.CatalogueImagesDirectory, recursive: true);
-        }
-        catch (Exception e)
-        {
-            log.LogWarning(e, "Could not remove the catalogue image folder");
-        }
-
-        settings.Delete(DownloadedAtSetting);
-        _progress = null;
-        log.LogInformation("Offline catalogue deleted");
-    }
-
     // ---------------------------------------------------------------------- plumbing
 
     private string ImagePath(string cardId)
@@ -621,11 +685,13 @@ public sealed class CatalogueService(
         return client;
     }
 
-    private int CardCount()
+    private int CardCount() => Count("SELECT COUNT(*) FROM catalogue");
+
+    private int Count(string sql)
     {
-        using var conn = db.Open();
+        using var conn = Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT COUNT(*) FROM catalogue";
+        cmd.CommandText = sql;
         return Convert.ToInt32(cmd.ExecuteScalar());
     }
 
@@ -639,7 +705,7 @@ public sealed class CatalogueService(
 
     private List<(string Id, string Url)> PendingImages()
     {
-        using var conn = db.Open();
+        using var conn = Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT id, image_url FROM catalogue
@@ -654,7 +720,7 @@ public sealed class CatalogueService(
 
     private void MarkImageStored(string id)
     {
-        using var conn = db.Open();
+        using var conn = Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "UPDATE catalogue SET has_image = 1 WHERE id = $id";
         cmd.Parameters.AddWithValue("$id", id);

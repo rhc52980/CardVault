@@ -267,14 +267,21 @@ public sealed partial class TcgCsvFeed(HttpClient http, IConfiguration config, I
         {
             foreach (var (printing, value) in old)
             {
-                if (!prices.ContainsKey(printing) && value is not null
+                if (!prices.ContainsKey(printing) && value is JsonObject kept
                     && (printing.StartsWith("1stEdition") || printing.StartsWith("unlimited")))
-                    prices[printing] = value.DeepClone();
+                {
+                    // Still shown, but marked with its own date so it is never
+                    // recorded in the history as today's price.
+                    var copy = kept.DeepClone().AsObject();
+                    copy["asOf"] ??= tcg["updatedAt"]?.DeepClone() ?? "unknown";
+                    prices[printing] = copy;
+                }
             }
         }
 
         tcg["prices"] = prices;
         tcg["updatedAt"] = date;
+        tcg["productId"] = product.ProductId;
 
         using var doc = JsonDocument.Parse(root.ToJsonString());
         return doc.RootElement.Clone();

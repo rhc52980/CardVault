@@ -11,6 +11,11 @@ public readonly record struct PriceSet(double? Market, double? Low, double? Mid,
 /// </summary>
 public static class Pricing
 {
+    /// <summary>Whether a card's TCGplayer prices are missing or more than two days old.</summary>
+    public static bool IsStale(JsonElement card)
+        => !DateTime.TryParse(TcgUpdatedAt(card), System.Globalization.CultureInfo.InvariantCulture, out var at)
+           || DateTime.UtcNow - at > TimeSpan.FromDays(2);
+
     public static IReadOnlyList<string> AvailableVariants(JsonElement card)
     {
         if (!TryGetTcgPrices(card, out var prices)) return [];

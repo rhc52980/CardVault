@@ -28,7 +28,7 @@ export function SearchView({ onCollectionChanged }: { onCollectionChanged: () =>
     inputRef.current?.focus()
   }, [])
 
-  // Debounced search — the API is rate limited, so we don't fire on every keystroke.
+  // Debounced search, so we don't fire on every keystroke.
   useEffect(() => {
     const term = query.trim()
     if (term.length < 2) {
@@ -103,9 +103,7 @@ export function SearchView({ onCollectionChanged }: { onCollectionChanged: () =>
           <code className="text-arc">45 094</code> or just <code className="text-arc">045094</code>{' '}
           find the same card — separator optional, leading zeros optional.{' '}
           <code className="text-arc">4</code> searches by number alone,{' '}
-          <code className="text-arc">charizard 4</code> combines both, and anything with a colon is
-          passed through as a raw query — e.g.{' '}
-          <code className="text-arc">rarity:&quot;Rare Holo&quot; types:Fire</code>.
+          <code className="text-arc">charizard 4</code> combines both.
         </p>
         <p className="mt-1 text-xs text-mute">
           The box empties itself once a card is added, so you can go straight into the next one.

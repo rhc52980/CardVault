@@ -3,10 +3,9 @@ using System.Text.Json;
 namespace CardVault.Services.PriceSources;
 
 /// <summary>
-/// TCGplayer prices, as relayed inside the pokemontcg.io card payload.
+/// TCGplayer prices, as <see cref="TcgCsvFeed"/> writes them into the card payload.
 ///
-/// No network call of its own: the catalogue already carries these, so reading
-/// them here costs nothing and can't fail independently of the card fetch.
+/// No network call of its own, so reading them here costs nothing.
 /// </summary>
 public sealed class TcgPlayerPriceSource : IPriceSource
 {
@@ -19,6 +18,7 @@ public sealed class TcgPlayerPriceSource : IPriceSource
     public Task<IReadOnlyList<SourcedPrice>> GetPricesAsync(string cardId, JsonElement card, CancellationToken ct)
     {
         var prices = Pricing.AvailableVariants(card)
+            .Where(variant => !IsCarriedOver(card, variant))
             .Select(variant =>
             {
                 var p = Pricing.ForVariant(card, variant);
@@ -28,4 +28,9 @@ public sealed class TcgPlayerPriceSource : IPriceSource
 
         return Task.FromResult<IReadOnlyList<SourcedPrice>>(prices);
     }
+
+    /// <summary>A figure held over from an earlier date, which isn't today's price.</summary>
+    private static bool IsCarriedOver(JsonElement card, string variant)
+        => card.GetProperty("tcgplayer").GetProperty("prices").GetProperty(variant) is var entry
+           && entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("asOf", out _);
 }

@@ -65,7 +65,6 @@ export function SettingsView({
       <AppearanceCard />
       <PriceSourcesCard />
       <SecurityCard onAuthChanged={onAuthChanged} />
-      <ApiKeyCard settings={settings} onChanged={load} />
       <EbayCard settings={settings} onChanged={load} />
       <ScrydexCard settings={settings} onChanged={load} />
       <CatalogueCard />
@@ -294,8 +293,7 @@ function PriceSourcesCard() {
       </div>
 
       <p className="mt-3 text-xs text-mute">
-        Refreshing is worth doing after adding cards from the offline catalogue, which arrive
-        without a price until it runs. The same button sits on the vault page.
+        Prices come from TCGplayer by way of TCGCSV. The same button sits on the vault page.
       </p>
       <p className="mt-2 text-xs text-mute">
         Values are never blended. These are separate markets quoting different currencies, so an
@@ -558,127 +556,6 @@ function SecurityCard({ onAuthChanged }: { onAuthChanged: () => void }) {
   )
 }
 
-// ------------------------------------------------------------------- API key
-
-function ApiKeyCard({ settings, onChanged }: { settings: AppSettings; onChanged: () => void }) {
-  const [value, setValue] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState<{ kind: 'ok' | 'warn' | 'error'; text: string } | null>(null)
-
-  async function save() {
-    if (!value.trim()) return
-    setBusy(true)
-    setMessage(null)
-    try {
-      const res = await api.saveApiKey(value.trim())
-      setValue('')
-      setMessage(
-        res.reachable
-          ? { kind: 'ok', text: 'Saved, and pokemontcg.io responded.' }
-          : {
-              kind: 'warn',
-              text: "Saved, but pokemontcg.io didn't respond just now. That's usually the API " +
-                'having a wobble rather than a problem with your key.',
-            },
-      )
-      onChanged()
-    } catch (e) {
-      setMessage({ kind: 'error', text: e instanceof Error ? e.message : 'Could not save that key' })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function clear() {
-    setBusy(true)
-    setMessage(null)
-    try {
-      await api.clearApiKey()
-      setMessage({ kind: 'ok', text: 'Saved key removed.' })
-      onChanged()
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const status = settings.apiKey
-
-  return (
-    <section className="panel rounded-xl p-4">
-      <h2 className="font-medium text-bright">pokemontcg.io API key</h2>
-      <p className="mt-1 text-sm text-mute">
-        The app works without a key but is heavily rate limited — searches and imports will crawl.
-        A free key from{' '}
-        <a href="https://dev.pokemontcg.io" target="_blank" rel="noreferrer" className="text-arc hover:underline">
-          dev.pokemontcg.io
-        </a>{' '}
-        raises the limits considerably.
-      </p>
-
-      <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-white/[0.03] px-3 py-2 text-sm">
-        <span className={status.configured ? 'text-mint' : 'text-gold'}>
-          {status.configured ? '● Key configured' : '○ No key set'}
-        </span>
-        {status.masked && <code className="font-mono text-xs text-mute">{status.masked}</code>}
-        <span className="text-xs text-mute">· {status.source}</span>
-      </div>
-
-      <div className="mt-3 flex flex-wrap gap-2">
-        <input
-          type="password"
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && save()}
-          placeholder="Paste a new key to replace it"
-          className={`${field} min-w-[240px] flex-1 font-mono`}
-          autoComplete="off"
-        />
-        <button
-          onClick={save}
-          disabled={busy || !value.trim()}
-          className="rounded-lg bg-arc px-4 py-2 text-sm font-medium text-white transition hover:brightness-110 disabled:opacity-40"
-        >
-          {busy ? 'Saving…' : 'Save key'}
-        </button>
-        {status.configured && status.source === 'Saved in this app' && (
-          <button
-            onClick={clear}
-            disabled={busy}
-            className="rounded-lg border border-edge px-4 py-2 text-sm text-mute transition hover:text-rose disabled:opacity-40"
-          >
-            Remove
-          </button>
-        )}
-      </div>
-
-      {message && (
-        <p
-          className={`mt-2 text-sm ${
-            message.kind === 'ok' ? 'text-mint' : message.kind === 'warn' ? 'text-gold' : 'text-rose'
-          }`}
-        >
-          {message.text}
-        </p>
-      )}
-
-      <p className="mt-3 text-xs text-mute">
-        The key is stored in your local database and takes effect immediately, no restart needed.
-        It's only ever shown back partly masked.
-      </p>
-      <p className="mt-2 text-xs text-mute">
-        <span className="text-gold">Note:</span> pokemontcg.io provides no way to check whether a
-        key is genuine — a correct key, a mistyped one and no key at all all get the same response.
-        Saving only confirms the service answered, not that your key is right. If searches stay slow
-        or rate-limited, re-check the key you pasted.
-      </p>
-      <p className="mt-2 text-xs text-mute">
-        With no password set, anyone who can reach this server on your network can read your
-        collection and change this setting.
-      </p>
-    </section>
-  )
-}
-
 // --------------------------------------------------------------------- eBay
 
 function EbayCard({ settings, onChanged }: { settings: AppSettings; onChanged: () => void }) {
@@ -877,7 +754,7 @@ function ScrydexCard({ settings, onChanged }: { settings: AppSettings; onChanged
     <section className="panel rounded-xl p-4">
       <h2 className="font-medium text-bright">Japanese cards (Scrydex)</h2>
       <p className="mt-1 text-sm text-mute">
-        pokemontcg.io is English only, so a Japanese card can otherwise only be typed in by hand
+        The free card list is English only, so a Japanese card can otherwise only be typed in by hand
         with no number, no set and no image. Scrydex carries both languages as a proper catalogue
         with prices attached, which lets a Japanese card behave like any other. Keys come from{' '}
         <a href="https://scrydex.com" target="_blank" rel="noreferrer" className="text-arc hover:underline">
@@ -956,8 +833,6 @@ function ScrydexCard({ settings, onChanged }: { settings: AppSettings; onChanged
 function CatalogueCard() {
   const [status, setStatus] = useState<CatalogueStatus | null>(null)
   const [busy, setBusy] = useState(false)
-  const [confirmDelete, setConfirmDelete] = useState(false)
-
   const load = () => api.catalogue().then(setStatus).catch(() => {})
 
   useEffect(() => {
@@ -991,11 +866,10 @@ function CatalogueCard() {
 
   return (
     <section className="panel rounded-xl p-4">
-      <h2 className="font-medium text-bright">Offline card catalogue</h2>
+      <h2 className="font-medium text-bright">Card list</h2>
       <p className="mt-1 text-sm text-mute">
-        Keeps every card and its thumbnail on this machine, so finding a card to add never waits
-        on pokemontcg.io. It holds no prices — those still come from the price sources on their
-        own daily schedule, and nothing here has an opinion about what a card is worth.
+        A copy of every English card and set, kept on this machine, so adding and searching are
+        instant. It updates itself once a week. Prices come separately, from the price source.
       </p>
 
       <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-white/[0.03] px-3 py-2 text-sm">
@@ -1042,77 +916,35 @@ function CatalogueCard() {
           <button
             onClick={() => run(api.cancelCatalogue)}
             disabled={busy}
-            className="rounded-lg border border-edge px-4 py-2 text-sm text-mute transition hover:text-rose disabled:opacity-40"
+            className="min-h-11 rounded-lg border border-edge px-4 py-2 text-sm text-mute transition hover:text-rose disabled:opacity-40 sm:min-h-0"
           >
             Stop
           </button>
         ) : (
-          <button
-            onClick={() => run(() => api.downloadCatalogue(true))}
-            disabled={busy}
-            className="rounded-lg bg-arc px-4 py-2 text-sm font-medium text-white transition hover:brightness-110 disabled:opacity-40"
-          >
-            {downloaded ? 'Download again' : 'Download catalogue'}
-          </button>
-        )}
-
-        {downloaded && !running && !confirmDelete && (
-          <button
-            onClick={() => setConfirmDelete(true)}
-            disabled={busy}
-            className="rounded-lg border border-edge px-4 py-2 text-sm text-mute transition hover:text-rose disabled:opacity-40"
-          >
-            Delete
-          </button>
-        )}
-
-        {confirmDelete && (
           <>
             <button
-              onClick={async () => {
-                setConfirmDelete(false)
-                await run(api.deleteCatalogue)
-              }}
+              onClick={() => run(() => api.downloadCatalogue(status.images > 0))}
               disabled={busy}
-              className="rounded-lg bg-rose px-4 py-2 text-sm font-medium text-white transition hover:brightness-110 disabled:opacity-40"
+              className="min-h-11 rounded-lg bg-arc px-4 py-2 text-sm font-medium text-white transition hover:brightness-110 disabled:opacity-40 sm:min-h-0"
             >
-              Delete it
+              {downloaded ? 'Update card list now' : 'Download card list'}
             </button>
-            <button
-              onClick={() => setConfirmDelete(false)}
-              className="rounded-lg border border-edge px-4 py-2 text-sm text-mute transition hover:text-bright"
-            >
-              Keep it
-            </button>
+            {status.images < status.cards * 0.99 && (
+              <button
+                onClick={() => run(() => api.downloadCatalogue(true))}
+                disabled={busy}
+                className="min-h-11 rounded-lg border border-edge px-4 py-2 text-sm text-mute transition hover:text-bright disabled:opacity-40 sm:min-h-0"
+              >
+                Download all pictures
+              </button>
+            )}
           </>
         )}
       </div>
 
-      <label className="mt-3 flex items-start gap-2 text-sm text-mute">
-        <input
-          type="checkbox"
-          checked={status.enabled}
-          disabled={busy}
-          onChange={(e) => run(() => api.setCatalogueEnabled(e.target.checked))}
-          className="mt-0.5 h-4 w-4 accent-[color:var(--color-arc)]"
-        />
-        <span>
-          Use it when adding cards
-          <span className="block text-xs">
-            Searching reads this machine instead of the API. Turn it off to go back to live results
-            without deleting anything, and it stays inactive on its own until a catalogue has
-            actually been downloaded.
-          </span>
-        </span>
-      </label>
-
       <p className="mt-3 text-xs text-mute">
-        Around 415 MB and a couple of minutes on a decent connection. Thumbnails are re-encoded to
-        WebP on the way in, which is what turns roughly 3 GB of source PNGs into that.
-      </p>
-      <p className="mt-2 text-xs text-mute">
-        A card added from here arrives with no price and its most likely printing. The daily price
-        refresh re-fetches everything you own, so both are corrected on its next run.
+        Pictures of the cards you own or want are saved automatically. Downloading every picture is
+        optional: about 450 MB.
       </p>
     </section>
   )

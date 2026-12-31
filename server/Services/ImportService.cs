@@ -16,7 +16,6 @@ namespace CardVault.Services;
 public sealed class ImportService(
     CardCache cache,
     CatalogueService catalogue,
-    PokemonTcgClient api,
     CollectionService collection,
     PriceSnapshotService snapshots,
     ImportBatchService batches,
@@ -150,7 +149,8 @@ public sealed class ImportService(
             for (var i = 0; i < dataRows.Count; i++)
             {
                 var row = BuildRow(i, dataRows[i], map);
-                await ResolveAsync(row, ct);
+                ct.ThrowIfCancellationRequested();
+                Resolve(row);
                 job.Rows.Add(row);
                 job.Processed = i + 1;
             }
@@ -250,7 +250,7 @@ public sealed class ImportService(
 
     // --------------------------------------------------------------- resolution
 
-    private async Task ResolveAsync(ImportRow row, CancellationToken ct)
+    private void Resolve(ImportRow row)
     {
         var setId = ExtractSetId(row);
         var setCode = row.SetCode;
@@ -259,7 +259,7 @@ public sealed class ImportService(
         //    not the same thing as it being the right one.
         if (!string.IsNullOrWhiteSpace(row.CardId))
         {
-            var byId = await ResolveIdAsync(row.CardId, ct);
+            var byId = ResolveId(row.CardId);
             if (byId is null)
             {
                 row.Status = ImportStatus.NotFound;
@@ -308,15 +308,14 @@ public sealed class ImportService(
             return;
         }
 
-        // 2. Try the local cache before touching the network.
+        // 2. The cards already priced, then the whole catalogue.
         //
         // Only when the row says something about which card it means beyond a bare
         // number. The cache holds whatever happens to have been seen before, so one
         // hit in it does not mean one card exists: a row reading only "45" would
         // match whichever card numbered 45 had been cached first and import it
-        // silently, which is a far worse outcome than asking the API. A number
-        // written "45/094" is specific enough, because the denominator names the
-        // set as surely as spelling it out.
+        // silently. A number written "45/094" is specific enough, because the
+        // denominator names the set as surely as spelling it out.
         var identifiable = setId is not null
                            || setCode is not null
                            || row.SetName is not null
@@ -348,111 +347,68 @@ public sealed class ImportService(
                 return;
             }
 
-            // 3. Then the offline catalogue. Unlike the cache it knows about every card
-            //    rather than the ones that happen to have been seen before, and that
-            //    completeness is why ambiguity here is worth presenting as a choice
-            //    instead of falling through to the network: asking pokemontcg.io the
-            //    same question cannot narrow it any further, and would trade ten
-            //    seconds and a coin-flip on a 500 for the identical answer.
-            //
-            //    Coming up empty still falls through, because a catalogue downloaded
-            //    months ago has never heard of last month's set.
-            if (catalogue.IsUsable)
+            // 3. Then the catalogue. It knows about every card rather than the ones
+            //    that happen to have been seen before, so ambiguity here is worth
+            //    presenting as a choice. A single answer that disagrees with the file
+            //    goes on to the wider questions below before it is treated as settled.
+            // A set code or set name on the row is asked about directly first. A bare
+            // number matches far more cards than one page holds, so narrowing
+            // afterwards could miss the set that was named.
+            var found = FindInNamedSet(setCode, row.SetName, row.Number);
+            if (found.Count == 0)
+                found = catalogue.FindCards(setId, row.Number, cacheName, row.PrintedTotal)
+                                 .Select(ToCandidate).ToList();
+            var local = Narrow(found, row);
+
+            if (local.Count == 1 && !Contradicts(row, local[0]))
             {
-                var found = catalogue.FindCards(setId, row.Number, cacheName, row.PrintedTotal)
-                                     .Select(ToCandidate).ToList();
-                var offline = Narrow(found, row);
+                Apply(row, local[0], found);
+                return;
+            }
 
-                // Same rule one source down, and for the same reason: the catalogue is
-                // complete but it is not current, so a single answer that disagrees
-                // with the file is worth one more question to the network before it is
-                // treated as settled.
-                if (offline.Count == 1 && !Contradicts(row, offline[0]))
-                {
-                    Apply(row, offline[0], found);
-                    return;
-                }
-
-                if (offline.Count > 1)
-                {
-                    row.Status = ImportStatus.Ambiguous;
-                    row.Candidates = offline.Take(12).ToList();
-                    row.Message = $"{offline.Count} cards match — pick the right printing.";
-                    return;
-                }
+            if (local.Count > 1)
+            {
+                row.Status = ImportStatus.Ambiguous;
+                row.Candidates = local.Take(12).ToList();
+                row.Message = $"{local.Count} cards match — pick the right printing.";
+                return;
             }
         }
 
-        // 4. Ask the API, most precise query form first.
-        var queries = new List<string>();
-        if (setId is not null && row.Number is not null) queries.Add($"set.id:{Escape(setId)} number:{Escape(row.Number)}");
-        if (setCode is not null && row.Number is not null) queries.Add($"set.ptcgoCode:{Escape(setCode)} number:{Escape(row.Number)}");
+        // 4. Looser and looser questions, most precise first.
+        var lookups = new List<Func<List<CatalogueCard>>>();
+        var (name, number, total) = (row.Name, row.Number, row.PrintedTotal);
 
-        // The denominator narrows to the handful of sets of that exact size, which
-        // for a bare "45/094" is the difference between one card and one per set.
-        // Placed above the name forms because it is more precise than either.
-        if (row.PrintedTotal is { } printedTotal && row.Number is not null)
+        if (setId is not null && number is not null) lookups.Add(() => catalogue.Lookup(setId: setId, number: number));
+        if (setCode is not null && number is not null) lookups.Add(() => catalogue.Lookup(setCode: setCode, number: number));
+
+        // Number and denominator without the name first: between them they identify
+        // the card, and a name OCR got slightly wrong would turn that into no results.
+        if (total is not null && number is not null)
         {
-            // Without the name, deliberately, and before the form that includes it.
-            // A number and a denominator identify a card between them; adding a name
-            // that OCR got slightly wrong turns a good query into no results and a
-            // wasted round trip against an API that is slow and often fails. Whatever
-            // comes back is narrowed by name afterwards, which prefers an exact match
-            // and keeps everything when there isn't one — so a correct name still
-            // decides, and a wrong one no longer excludes.
-            queries.Add($"number:{Escape(row.Number)} set.printedTotal:{printedTotal}");
-
-            if (row.Name is not null)
-                queries.Add($"name:\"*{Escape(row.Name)}*\" number:{Escape(row.Number)} set.printedTotal:{printedTotal}");
+            lookups.Add(() => catalogue.Lookup(number: number, printedTotal: total));
+            if (name is not null) lookups.Add(() => catalogue.Lookup(number: number, name: name, printedTotal: total));
         }
 
-        if (row.SetName is not null && row.Number is not null) queries.Add($"set.name:\"{Escape(row.SetName)}\" number:{Escape(row.Number)}");
-        if (row.Name is not null && row.Number is not null) queries.Add($"name:\"*{Escape(row.Name)}*\" number:{Escape(row.Number)}");
-        if (row.Name is not null && row.SetName is not null) queries.Add($"name:\"*{Escape(row.Name)}*\" set.name:\"{Escape(row.SetName)}\"");
-        if (row.Name is not null) queries.Add($"name:\"*{Escape(row.Name)}*\"");
+        if (row.SetName is not null && number is not null) lookups.Add(() => catalogue.Lookup(setName: row.SetName, number: number));
+        if (name is not null && number is not null) lookups.Add(() => catalogue.Lookup(name: name, number: number));
+        if (name is not null && row.SetName is not null) lookups.Add(() => catalogue.Lookup(name: name, setName: row.SetName));
+        if (name is not null) lookups.Add(() => catalogue.Lookup(name: name));
 
         // Last resort: a number and nothing else. It will match that number in many
-        // sets, which is the point — the row comes back as a choice to make rather
-        // than as "not found", which would be untrue since nothing was ever asked.
-        if (row.Name is null && row.Number is not null) queries.Add($"number:{Escape(row.Number)}");
-
-        var lookupFailed = false;
+        // sets, which is the point — the row comes back as a choice to make.
+        if (name is null && number is not null) lookups.Add(() => catalogue.Lookup(number: number));
 
         // Cards that matched everything except the number. Kept so a row that finds no
         // card at the number given can show what it did find rather than a bare "not
-        // found" — the difference between "your file is wrong somewhere" and no
-        // information at all.
+        // found".
         var wrongNumber = new List<CardCandidate>();
 
-        foreach (var query in queries)
+        foreach (var lookup in lookups)
         {
-            ct.ThrowIfCancellationRequested();
+            var all = lookup().Select(ToCandidate).ToList();
+            if (all.Count == 0) continue;
 
-            List<string> payloads;
-            try
-            {
-                var res = await api.SearchCardsAsync(query, 1, 12, ct);
-                if (!res.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array) continue;
-
-                var cards = data.EnumerateArray().Select(c => c.Clone()).ToList();
-                if (cards.Count == 0) continue;
-
-                cache.UpsertMany(cards);
-                payloads = cards.Select(c => c.GetRawText()).ToList();
-            }
-            catch (Exception e)
-            {
-                log.LogWarning(e, "Import lookup failed for query {Query}", query);
-                lookupFailed = true;
-                continue;
-            }
-            finally
-            {
-                // Pace ourselves so a long file doesn't trip the rate limit.
-                await Task.Delay(150, ct);
-            }
-
-            var all = payloads.Select(ToCandidate).ToList();
             var narrowed = Narrow(all, row);
 
             if (narrowed.Count == 1)
@@ -471,7 +427,7 @@ public sealed class ImportService(
 
             // Nothing survived the number filter, but the search did find something.
             // Those are the answer to "then what did you find?", so keep them.
-            if (row.Number is not null && all.Count > 0)
+            if (row.Number is not null)
                 wrongNumber.AddRange(NarrowByName(all, row.Name));
         }
 
@@ -488,10 +444,10 @@ public sealed class ImportService(
             return;
         }
 
-        if (lookupFailed)
+        if (!catalogue.IsUsable)
         {
             row.Status = ImportStatus.LookupFailed;
-            row.Message = "Couldn't reach the catalogue for this row — re-run the import to retry it.";
+            row.Message = "The card list hasn't finished downloading — re-run the import in a few minutes.";
             return;
         }
 
@@ -499,22 +455,20 @@ public sealed class ImportService(
         row.Message = "No card in the catalogue matched this row.";
     }
 
-    /// <summary>
-    /// One card by id, from whatever can answer soonest: the payloads we hold, then
-    /// the offline catalogue, then the network. A CSV whose Card ID column is filled
-    /// in resolves entirely offline when the catalogue is present.
-    /// </summary>
-    private async Task<CardCandidate?> ResolveIdAsync(string cardId, CancellationToken ct)
+    private List<CardCandidate> FindInNamedSet(string? setCode, string? setName, string? number)
+    {
+        if (number is null) return [];
+
+        var found = setCode is null ? [] : catalogue.Lookup(setCode: setCode, number: number);
+        if (found.Count == 0 && setName is not null) found = catalogue.Lookup(setName: setName, number: number);
+        return found.Select(ToCandidate).ToList();
+    }
+
+    /// <summary>One card by id: the payloads we hold, then the catalogue.</summary>
+    private CardCandidate? ResolveId(string cardId)
     {
         if (cache.GetPayload(cardId) is { } payload) return ToCandidate(payload);
-
-        if (catalogue.IsUsable && catalogue.Get(cardId) is { } offline) return ToCandidate(offline);
-
-        var fetched = await FetchCardAsync(cardId, ct);
-        if (fetched is null) return null;
-
-        cache.Upsert(fetched.Value);
-        return ToCandidate(fetched.Value.GetRawText());
+        return catalogue.Get(cardId) is { } card ? ToCandidate(card) : null;
     }
 
     /// <summary>
@@ -528,13 +482,10 @@ public sealed class ImportService(
 
         var found = cache.FindPayloads(setId, number, name).Select(ToCandidate).ToList();
 
-        if (catalogue.IsUsable)
-        {
-            var known = found.Select(c => c.CardId).ToHashSet();
-            found.AddRange(catalogue.FindCards(setId, number, name, printedTotal)
-                                    .Select(ToCandidate)
-                                    .Where(c => known.Add(c.CardId)));
-        }
+        var known = found.Select(c => c.CardId).ToHashSet();
+        found.AddRange(catalogue.FindCards(setId, number, name, printedTotal)
+                                .Select(ToCandidate)
+                                .Where(c => known.Add(c.CardId)));
 
         return found;
     }
@@ -565,8 +516,8 @@ public sealed class ImportService(
     /// empty the list — which is right for fields that get misread. It is catastrophic
     /// for the number.
     ///
-    /// The failure it prevents: the precise query for "106 in a 189-card set" comes back
-    /// 500, as pokemontcg.io routinely does, the loop falls through to searching on the
+    /// The failure it prevents: the precise lookup for "106 in a 189-card set" finds
+    /// nothing, the loop falls through to searching on the
     /// name alone, and a Purrloin from some other set matches on name with nothing left
     /// to contradict it. The row is then Matched, confidently, to a card whose number is
     /// not the one printed on the card in your hand.
@@ -588,21 +539,6 @@ public sealed class ImportService(
         var n = (raw ?? "").Trim().ToLowerInvariant();
         var trimmed = n.TrimStart('0');
         return trimmed.Length > 0 ? trimmed : n;
-    }
-
-    private async Task<JsonElement?> FetchCardAsync(string id, CancellationToken ct)
-    {
-        try
-        {
-            var card = await api.GetCardAsync(id, ct);
-            await Task.Delay(150, ct);
-            return card;
-        }
-        catch (Exception e)
-        {
-            log.LogWarning(e, "Import could not fetch card {CardId}", id);
-            return null;
-        }
     }
 
     /// <summary>
@@ -883,7 +819,7 @@ public sealed class ImportService(
             // real prices and printings behind you.
             if (!cache.Has(row.CardId))
             {
-                var payload = catalogue.IsUsable ? catalogue.BuildPayload(row.CardId) : null;
+                var payload = catalogue.Payload(row.CardId);
                 if (payload is null)
                 {
                     outcomes.Add(new CommitOutcome(

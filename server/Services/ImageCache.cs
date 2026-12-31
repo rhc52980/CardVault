@@ -16,18 +16,27 @@ public sealed class ImageCache(
     // Guards against a burst of grid requests all downloading the same file at once.
     private readonly SemaphoreSlim _gate = new(8);
 
+    /// <summary>Whether a picture is already on disk.</summary>
+    public bool IsSaved(string cardId, string size) => File.Exists(FilePath(cardId, size));
+
+    private string FilePath(string cardId, string size)
+    {
+        var safeId = string.Concat(cardId.Where(c => char.IsLetterOrDigit(c) || c is '-' or '_'));
+        return Path.Combine(_dir, $"{safeId}_{(size == "large" ? "large" : "small")}.png");
+    }
+
     public async Task<string?> GetLocalPathAsync(string cardId, string size, CancellationToken ct)
     {
         var wanted = size == "large" ? "large" : "small";
-        var safeId = string.Concat(cardId.Where(c => char.IsLetterOrDigit(c) || c is '-' or '_'));
-        if (safeId.Length == 0) return null;
+        if (!cardId.Any(char.IsLetterOrDigit)) return null;
 
         Directory.CreateDirectory(_dir);
-        var file = Path.Combine(_dir, $"{safeId}_{wanted}.png");
+        var file = FilePath(cardId, wanted);
         if (File.Exists(file)) return file;
 
         var remote = RemoteUrl(cardId, wanted);
-        if (remote is null) return null;
+        var fallback = TcgPlayerUrl(cardId, wanted);
+        if (remote is null && fallback is null) return null;
 
         await _gate.WaitAsync(ct);
         try
@@ -35,7 +44,15 @@ public sealed class ImageCache(
             // Another request may have finished the download while we waited.
             if (File.Exists(file)) return file;
 
-            var bytes = await http.GetByteArrayAsync(remote, ct);
+            byte[] bytes;
+            try
+            {
+                bytes = await http.GetByteArrayAsync(remote ?? fallback, ct);
+            }
+            catch (HttpRequestException) when (remote is not null && fallback is not null)
+            {
+                bytes = await http.GetByteArrayAsync(fallback, ct);
+            }
             var temp = file + ".tmp";
             await File.WriteAllBytesAsync(temp, bytes, ct);
             File.Move(temp, file, overwrite: true);
@@ -50,6 +67,19 @@ public sealed class ImageCache(
         {
             _gate.Release();
         }
+    }
+
+    /// <summary>TCGplayer's picture of the product the card is priced as, if it has been priced.</summary>
+    private string? TcgPlayerUrl(string cardId, string size)
+    {
+        using var conn = db.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT json_extract(payload, '$.tcgplayer.productId') FROM cards WHERE id = $id";
+        cmd.Parameters.AddWithValue("$id", cardId);
+        var dimensions = size == "large" ? "in_1000x1000" : "200w";
+        return cmd.ExecuteScalar() is long product
+            ? $"https://tcgplayer-cdn.tcgplayer.com/product/{product}_{dimensions}.jpg"
+            : null;
     }
 
     private string? RemoteUrl(string cardId, string size)

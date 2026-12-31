@@ -168,8 +168,7 @@ export function PriceChart({ cardId, ownedVariants }: { cardId: string; ownedVar
             </p>
             <p className="mx-auto mt-3 max-w-sm text-xs text-mute">
               A line needs at least two days. The app records prices once a day, so this
-              chart fills in from tomorrow. pokemontcg.io doesn't publish past prices, so
-              history can only start when you do.
+              chart fills in from tomorrow. History starts from when you added the card.
             </p>
           </>
         ) : (

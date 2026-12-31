@@ -1,0 +1,93 @@
+using CardVault.Data;
+
+namespace CardVault.Services;
+
+/// <summary>
+/// Keeps what the app needs on this machine: the card catalogue, refreshed weekly,
+/// and the artwork for every card anyone here owns or wants. Once both are here,
+/// an outside service going away can't empty the collection of details or pictures.
+/// </summary>
+public sealed class CardDataRefresher(
+    CatalogueService catalogue,
+    Db db,
+    VaultRegistry vaults,
+    IServiceScopeFactory scopes,
+    ILogger<CardDataRefresher> log) : BackgroundService
+{
+    private static readonly TimeSpan FirstRun = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan Interval = TimeSpan.FromHours(6);
+    private static readonly TimeSpan Pacing = TimeSpan.FromMilliseconds(100);
+
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(FirstRun, ct);
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    catalogue.RefreshIfStale();
+                    while (catalogue.IsRunning) await Task.Delay(TimeSpan.FromSeconds(5), ct);
+                    await SaveArtworkAsync(ct);
+                }
+                catch (Exception e) when (!ct.IsCancellationRequested)
+                {
+                    log.LogWarning(e, "Could not refresh card data; will try again later");
+                }
+
+                await Task.Delay(Interval, ct);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Shutting down.
+        }
+    }
+
+    private async Task SaveArtworkAsync(CancellationToken ct)
+    {
+        using var scope = scopes.CreateScope();
+        var images = scope.ServiceProvider.GetRequiredService<ImageCache>();
+        var saved = 0;
+
+        foreach (var vault in vaults.List())
+        {
+            List<string> ids = [];
+            CurrentVault.With(vault.Id, () => ids = KeptCardIds());
+
+            await CurrentVault.WithAsync(vault.Id, async () =>
+            {
+                foreach (var id in ids)
+                {
+                    foreach (var size in (string[])["small", "large"])
+                    {
+                        // The catalogue's own thumbnail already serves the small size.
+                        if (images.IsSaved(id, size) || (size == "small" && catalogue.ImageFile(id) is not null)) continue;
+
+                        if (await images.GetLocalPathAsync(id, size, ct) is not null) saved++;
+                        await Task.Delay(Pacing, ct);
+                    }
+                }
+            });
+        }
+
+        if (saved > 0) log.LogInformation("Saved {Count} card pictures", saved);
+    }
+
+    private List<string> KeptCardIds()
+    {
+        using var conn = db.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT card_id FROM collection UNION SELECT card_id FROM wants";
+
+        var ids = new List<string>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            var id = r.GetString(0);
+            if (!CustomItemService.IsCustomId(id)) ids.Add(id);
+        }
+        return ids;
+    }
+}

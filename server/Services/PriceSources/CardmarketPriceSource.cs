@@ -3,8 +3,8 @@ using System.Text.Json;
 namespace CardVault.Services.PriceSources;
 
 /// <summary>
-/// Cardmarket prices, the European market, also carried in the pokemontcg.io
-/// payload and until now thrown away apart from a single trend figure.
+/// Cardmarket prices, the European market, for cards that still carry a block from
+/// the old card API.
 ///
 /// Cardmarket doesn't break prices down by printing the way TCGplayer does — it
 /// reports one set of figures per card, plus a separate reverse-holo set. Those
@@ -19,7 +19,19 @@ public sealed class CardmarketPriceSource : IPriceSource
     public string DisplayName => "Cardmarket";
     public string Currency => "EUR";
 
-    public bool CanPrice(string cardId, JsonElement card) => TryGetPrices(card, out _);
+    public bool CanPrice(string cardId, JsonElement card) => IsCurrent(card) && TryGetPrices(card, out _);
+
+    /// <summary>
+    /// Cardmarket figures only ever arrived with the old card API. Ones that have
+    /// stopped moving are left in the card but no longer recorded as today's price.
+    /// </summary>
+    private static bool IsCurrent(JsonElement card)
+    {
+        if (!card.TryGetProperty("cardmarket", out var cm) || cm.ValueKind != JsonValueKind.Object) return false;
+        if (!cm.TryGetProperty("updatedAt", out var at) || at.ValueKind != JsonValueKind.String) return true;
+        return !DateTime.TryParse(at.GetString(), System.Globalization.CultureInfo.InvariantCulture, out var when)
+               || DateTime.UtcNow - when < TimeSpan.FromDays(7);
+    }
 
     public Task<IReadOnlyList<SourcedPrice>> GetPricesAsync(string cardId, JsonElement card, CancellationToken ct)
     {
