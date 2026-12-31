@@ -337,6 +337,10 @@ has updated for more than a week. To stop CardVault contacting TCGCSV, set
 `CardVault:LivePrices` to `false` (environment variable
 `CardVault__LivePrices=false`).
 
+`/api/health` answers with the version, the date of the newest price, and a
+`warning` once prices are more than a week old, for a status page to watch. It
+needs no sign-in.
+
 ## Refreshing prices
 
 Prices refresh automatically once a day. **Refresh prices**, on the dashboard and in

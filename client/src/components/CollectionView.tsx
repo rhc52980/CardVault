@@ -10,6 +10,7 @@ import {
 } from '../lib/cardStyles'
 import { ADDED_WINDOWS, CUSTOM_WINDOW, addedBetween, addedWithin, whenAdded } from '../lib/dates'
 import { matchesVaultQuery, parseVaultQuery } from '../lib/vaultSearch'
+import { downloadValueList, unitValue } from '../lib/valueList'
 import type { CollectionItem, ImportBatchSummary } from '../types'
 import { ConfirmButton } from './ConfirmButton'
 import { FriendsView } from './FriendsView'
@@ -62,6 +63,8 @@ export function CollectionView({
   // came in on a CSV; one added by hand belongs to no batch, and this is the only
   // handle there is on those.
   const [addedFilter, setAddedFilter] = useState('')
+  // Cards worth at least this much each, for picking out what to sleeve or sell.
+  const [minValue, setMinValue] = useState('')
   // Only meaningful while the custom window is chosen. Kept rather than cleared when
   // you switch away, so flicking to "in 7 days" and back doesn't lose the dates you
   // just typed.
@@ -180,6 +183,7 @@ export function CollectionView({
       out = out.filter((i) => addedWithin(i.addedAt, addedFilter))
     }
     if (batchFilter) out = out.filter((i) => i.importBatch === batchFilter)
+    if (Number(minValue) > 0) out = out.filter((i) => (unitValue(i) ?? 0) >= Number(minValue))
     if (locationFilter) {
       out =
         locationFilter === '__none__'
@@ -204,7 +208,7 @@ export function CollectionView({
       }
     })
     return sorted
-  }, [items, filter, setFilter_, languageFilter, gradedFilter, flaggedOnly, addedFilter, addedFrom, addedTo, locationFilter, batchFilter, sort, kind])
+  }, [items, filter, setFilter_, languageFilter, gradedFilter, flaggedOnly, addedFilter, addedFrom, addedTo, locationFilter, batchFilter, minValue, sort, kind])
 
   // Entries a scan comparison disagreed with. Counted over everything you own, not
   // the current view, so narrowing a filter can't make the number look better.
@@ -249,6 +253,8 @@ export function CollectionView({
       on.push({ label: label.toLowerCase(), clear: () => setAddedFilter('') })
     }
     if (batchFilter) on.push({ label: 'one import', clear: () => setBatchFilter('') })
+    if (Number(minValue) > 0)
+      on.push({ label: `worth ${money(Number(minValue))} or more`, clear: () => setMinValue('') })
     if (locationFilter)
       on.push({
         label: locationFilter === '__none__' ? 'no location' : locationFilter,
@@ -256,7 +262,7 @@ export function CollectionView({
       })
 
     return on
-  }, [filter, setFilter_, sets, languageFilter, gradedFilter, flaggedOnly, addedFilter, batchFilter, locationFilter])
+  }, [filter, setFilter_, sets, languageFilter, gradedFilter, flaggedOnly, addedFilter, batchFilter, locationFilter, minValue])
 
   function clearFilters() {
     setFilter('')
@@ -269,6 +275,7 @@ export function CollectionView({
     setAddedTo('')
     setBatchFilter('')
     setLocationFilter('')
+    setMinValue('')
   }
 
   const ownedForDetail = detailCardId ? items.filter((i) => i.cardId === detailCardId) : []
@@ -616,6 +623,22 @@ export function CollectionView({
           </select>
         )}
 
+        <label className="flex items-center gap-2 text-sm text-mute">
+          Worth at least $
+          <input
+            type="number"
+            min="0"
+            step="1"
+            inputMode="decimal"
+            value={minValue}
+            onChange={(e) => {
+              setMinValue(e.target.value)
+              if (e.target.value) setSort('value')
+            }}
+            className={`${control} w-24`}
+          />
+        </label>
+
         <select
           value={addedFilter}
           onChange={(e) => {
@@ -710,6 +733,15 @@ export function CollectionView({
             {visible.length.toLocaleString()} of {items.length.toLocaleString()} entries ·{' '}
             <span className="text-gold tabular-nums">{money(visibleValue)}</span> shown
           </p>
+
+          {Number(minValue) > 0 && visible.length > 0 && (
+            <button
+              onClick={() => downloadValueList(visible)}
+              className="rounded-md border border-edge px-2 py-0.5 text-xs text-bright transition hover:border-arc"
+            >
+              Download list
+            </button>
+          )}
 
           {/* Named individually rather than as one "filters are on" note: knowing
               that something is hiding cards is only half of it, and the half that
