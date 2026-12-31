@@ -61,6 +61,32 @@ public sealed class CardCache(Db db)
         return merged.ToJsonString();
     }
 
+    /// <summary>
+    /// What to show for a card: the catalogue's copy, with whichever prices are newer,
+    /// its own or the ones held for this card. Owned cards are priced into the cache
+    /// daily; everything else is priced into the catalogue.
+    /// </summary>
+    public JsonElement Latest(JsonElement listed)
+    {
+        var id = Str(listed, "id");
+        if (id is null || GetPayload(id) is not { } held) return listed;
+
+        using var old = JsonDocument.Parse(held);
+        var merged = JsonNode.Parse(listed.GetRawText())!.AsObject();
+
+        if (old.RootElement.TryGetProperty("cardmarket", out var market))
+            merged["cardmarket"] = JsonNode.Parse(market.GetRawText());
+
+        if (old.RootElement.TryGetProperty("tcgplayer", out var tcg)
+            && (merged["tcgplayer"] is null
+                || string.CompareOrdinal(
+                    Pricing.TcgUpdatedAt(old.RootElement) ?? "", Pricing.TcgUpdatedAt(listed) ?? "") >= 0))
+            merged["tcgplayer"] = JsonNode.Parse(tcg.GetRawText());
+
+        using var doc = JsonDocument.Parse(merged.ToJsonString());
+        return doc.RootElement.Clone();
+    }
+
     private static void Upsert(SqliteConnection conn, JsonElement card, SqliteTransaction? tx)
     {
         var set = card.TryGetProperty("set", out var s) ? s : default;
@@ -145,6 +171,10 @@ public sealed class CardCache(Db db)
         }
 
         if (clauses.Count == 0) return [];
+
+        // A jumbo card shares names and numbers with the real one and is never what
+        // an import row or a set checklist means.
+        clauses.Add("id NOT LIKE 'jumbo-%'");
 
         using var conn = db.Open();
         using var cmd = conn.CreateCommand();

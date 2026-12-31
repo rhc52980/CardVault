@@ -391,6 +391,10 @@ public sealed class Db(DataPaths paths)
         // what search, set checklists and adding read now that there's no card API.
         AddColumn(conn, "catalogue", "payload", "TEXT");
 
+        // Today's TCGplayer prices for the card, in the shape a card payload keeps
+        // them, so search results and set checklists are priced without asking anyone.
+        AddColumn(conn, "catalogue", "tcgplayer", "TEXT");
+
         MigratePriceHistoryToSources(conn);
     }
 

@@ -11,21 +11,21 @@ namespace CardVault.Services;
 public sealed record FeedGroup(int GroupId, string Name);
 
 /// <summary>One TCGplayer product with a price per printing, keyed the way the card payload keys them.</summary>
-public sealed record FeedProduct(int ProductId, string Name, string Number, IReadOnlyDictionary<string, PriceSet> Prices);
+public sealed record FeedProduct(
+    int ProductId, string Name, string Number, IReadOnlyDictionary<string, PriceSet> Prices, string? Rarity = null);
 
 /// <summary>
 /// Current TCGplayer prices from TCGCSV (tcgcsv.com), a free daily mirror.
 ///
-/// The prices pokemontcg.io relays stopped moving on 15 October 2026 while still
-/// being served as if current, so card details still come from there and the prices
-/// come from here: <see cref="ApplyAsync"/> rewrites the payload's tcgplayer block,
-/// which is what every screen already reads. A card that can't be matched is left
-/// alone, keeping its old date, so it is never passed off as fresh.
+/// <see cref="ApplyAsync"/> writes them into a card payload's tcgplayer block, which
+/// is what every screen reads. A card that can't be matched is left alone, keeping its
+/// old date, so it is never passed off as fresh.
 /// </summary>
 public sealed partial class TcgCsvFeed(HttpClient http, IConfiguration config, ILogger<TcgCsvFeed> log)
 {
     private const string Base = "https://tcgcsv.com";
     private const int PokemonCategory = 3;
+    private const int JumboGroup = 1528;
 
     private static readonly TimeSpan CacheFor = TimeSpan.FromHours(6);
     private static readonly TimeSpan RetryAfterFailure = TimeSpan.FromMinutes(10);
@@ -36,7 +36,8 @@ public sealed partial class TcgCsvFeed(HttpClient http, IConfiguration config, I
     private (DateTime At, IReadOnlyList<FeedGroup> Groups, string Date)? _index;
     private DateTime _failedAt = DateTime.MinValue;
 
-    private bool Enabled => config.GetValue("CardVault:LivePrices", true);
+    public bool Enabled => config.GetValue("CardVault:LivePrices", true);
+    private bool Available => Enabled && DateTime.UtcNow - _failedAt >= RetryAfterFailure;
 
     /// <summary>
     /// The card with current TCGplayer prices written into it, or null when there is
@@ -44,29 +45,90 @@ public sealed partial class TcgCsvFeed(HttpClient http, IConfiguration config, I
     /// </summary>
     public async Task<JsonElement?> ApplyAsync(JsonElement card, CancellationToken ct)
     {
-        if (!Enabled || DateTime.UtcNow - _failedAt < RetryAfterFailure) return null;
+        if (!Available) return null;
+
+        // A jumbo card was chosen as a particular product, so there's nothing to match.
+        if (JumboCards.ProductId(Text(card, "id")) is { } productId)
+        {
+            return await TryAsync(async () =>
+            {
+                var (products, date) = await JumboAsync(ct);
+                var product = products.FirstOrDefault(p => p.ProductId == productId);
+                return product is { Prices.Count: > 0 } ? (JsonElement?)Overlay(card, product, date) : null;
+            }, ct);
+        }
 
         var name = Text(card, "name");
         var number = Text(card, "number");
         var setName = card.TryGetProperty("set", out var set) ? Text(set, "name") : null;
         if (name is null || number is null || setName is null) return null;
 
-        try
+        return await TryAsync(async () =>
         {
             var index = await IndexAsync(ct);
-            var candidates = new List<FeedProduct>();
-            foreach (var group in FindGroups(setName, index.Groups))
-                candidates.AddRange(await ProductsAsync(group.GroupId, ct));
+            var match = Pick(await CandidatesAsync(setName, index.Groups, ct), name, number);
+            return match is null ? null : (JsonElement?)Overlay(card, match, index.Date);
+        }, ct);
+    }
 
-            var match = Pick(candidates, name, number);
-            return match is null ? null : Overlay(card, match, index.Date);
+    /// <summary>The date of the newest price list, or null when it can't be had.</summary>
+    public async Task<string?> LatestDateAsync(CancellationToken ct)
+        => Available ? await TryAsync(async () => (await IndexAsync(ct)).Date, ct) : null;
+
+    /// <summary>
+    /// The price block for every card in one set that the price list has, keyed by
+    /// card id. Null when the list couldn't be reached, which is worth trying again.
+    /// </summary>
+    public async Task<Dictionary<string, string>?> PriceSetAsync(
+        string setName, IReadOnlyList<(string Id, string Name, string Number)> cards, CancellationToken ct)
+    {
+        if (!Available) return null;
+
+        return await TryAsync(async () =>
+        {
+            var index = await IndexAsync(ct);
+            var byNumber = (await CandidatesAsync(setName, index.Groups, ct)).ToLookup(p => NumberKey(p.Number));
+            using var empty = JsonDocument.Parse("{}");
+
+            var blocks = new Dictionary<string, string>();
+            foreach (var (id, name, number) in cards)
+            {
+                if (Pick([.. byNumber[NumberKey(number)]], name, number) is not { } match) continue;
+                blocks[id] = Overlay(empty.RootElement, match, index.Date).GetProperty("tcgplayer").GetRawText();
+            }
+            return blocks;
+        }, ct);
+    }
+
+    /// <summary>Every jumbo card TCGplayer sells, priced or not, and the date of the prices.</summary>
+    public async Task<(IReadOnlyList<FeedProduct> Products, string Date)> JumboAsync(CancellationToken ct)
+    {
+        var index = await IndexAsync(ct);
+        return (await ProductsAsync(JumboGroup, ct, everyProduct: true), index.Date);
+    }
+
+    private async Task<List<FeedProduct>> CandidatesAsync(
+        string setName, IReadOnlyList<FeedGroup> groups, CancellationToken ct)
+    {
+        var candidates = new List<FeedProduct>();
+        foreach (var group in FindGroups(setName, groups))
+            candidates.AddRange(await ProductsAsync(group.GroupId, ct));
+        return candidates;
+    }
+
+    /// <summary>Runs a lookup, treating an unreachable or unreadable feed as "no answer".</summary>
+    private async Task<T?> TryAsync<T>(Func<Task<T>> lookup, CancellationToken ct)
+    {
+        try
+        {
+            return await lookup();
         }
         catch (Exception e) when (e is HttpRequestException or JsonException or KeyNotFoundException
                                   || (e is TaskCanceledException && !ct.IsCancellationRequested))
         {
             _failedAt = DateTime.UtcNow;
             log.LogWarning(e, "Could not get current prices from TCGCSV; keeping the existing ones");
-            return null;
+            return default;
         }
     }
 
@@ -94,7 +156,8 @@ public sealed partial class TcgCsvFeed(HttpClient http, IConfiguration config, I
         finally { _gate.Release(); }
     }
 
-    private async Task<IReadOnlyList<FeedProduct>> ProductsAsync(int groupId, CancellationToken ct)
+    private async Task<IReadOnlyList<FeedProduct>> ProductsAsync(
+        int groupId, CancellationToken ct, bool everyProduct = false)
     {
         await _gate.WaitAsync(ct);
         try
@@ -105,7 +168,8 @@ public sealed partial class TcgCsvFeed(HttpClient http, IConfiguration config, I
             var root = $"{Base}/tcgplayer/{PokemonCategory}/{groupId}";
             var products = ParseProducts(
                 await GetStringAsync($"{root}/products", ct),
-                await GetStringAsync($"{root}/prices", ct));
+                await GetStringAsync($"{root}/prices", ct),
+                everyProduct);
 
             _products[groupId] = (DateTime.UtcNow, products);
             return products;
@@ -119,7 +183,12 @@ public sealed partial class TcgCsvFeed(HttpClient http, IConfiguration config, I
         return await http.GetStringAsync(url, ct);
     }
 
-    internal static IReadOnlyList<FeedProduct> ParseProducts(string productsJson, string pricesJson)
+    /// <param name="everyProduct">
+    /// Keeps products with no number or no price too. Only right for a group that holds
+    /// nothing but cards.
+    /// </param>
+    internal static IReadOnlyList<FeedProduct> ParseProducts(
+        string productsJson, string pricesJson, bool everyProduct = false)
     {
         var prices = new Dictionary<int, Dictionary<string, PriceSet>>();
         using (var doc = JsonDocument.Parse(pricesJson))
@@ -138,18 +207,27 @@ public sealed partial class TcgCsvFeed(HttpClient http, IConfiguration config, I
         using var list = JsonDocument.Parse(productsJson);
         foreach (var p in list.RootElement.GetProperty("results").EnumerateArray())
         {
+            string? Extended(string field)
+                => p.TryGetProperty("extendedData", out var data)
+                    ? data.EnumerateArray()
+                        .Where(e => Text(e, "name") == field)
+                        .Select(e => Text(e, "value"))
+                        .FirstOrDefault()
+                    : null;
+
             // Sealed product has no collector number; it isn't a card.
-            if (!p.TryGetProperty("extendedData", out var data)) continue;
-            var number = data.EnumerateArray()
-                .Where(e => Text(e, "name") == "Number")
-                .Select(e => Text(e, "value"))
-                .FirstOrDefault();
-            if (number is null) continue;
+            var number = Extended("Number");
+            if (number is null && !everyProduct) continue;
 
             var id = p.GetProperty("productId").GetInt32();
-            if (!prices.TryGetValue(id, out var byPrinting)) continue;
+            if (!prices.TryGetValue(id, out var byPrinting))
+            {
+                if (!everyProduct) continue;
+                byPrinting = [];
+            }
 
-            products.Add(new FeedProduct(id, p.GetProperty("name").GetString() ?? "", number, byPrinting));
+            products.Add(new FeedProduct(
+                id, p.GetProperty("name").GetString() ?? "", number ?? "", byPrinting, Extended("Rarity")));
         }
 
         return products;
@@ -235,7 +313,13 @@ public sealed partial class TcgCsvFeed(HttpClient http, IConfiguration config, I
         return Simple(TrailingNumber().Replace(n, ""));
     }
 
-    private static string Simple(string s)
+    /// <summary>
+    /// "Iron Valiant ex - 068/182" is shown as "Iron Valiant ex", and anything in brackets
+    /// after the number is kept.
+    /// </summary>
+    internal static string WithoutNumber(string name) => ShownNumber().Replace(name, "");
+
+    internal static string Simple(string s)
     {
         var sb = new StringBuilder();
         foreach (var c in s.Replace("&", "and").Normalize(NormalizationForm.FormD))
@@ -308,4 +392,7 @@ public sealed partial class TcgCsvFeed(HttpClient http, IConfiguration config, I
 
     [GeneratedRegex(@"\s*-\s*[A-Z]*\d+[A-Z]*(/[A-Z]*\d+)?\s*$")]
     private static partial Regex TrailingNumber();
+
+    [GeneratedRegex(@"\s*-\s*[A-Z]*\d+[A-Z]*(/[A-Z]*\d+)?(?=\s*(\(|$))")]
+    private static partial Regex ShownNumber();
 }

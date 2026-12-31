@@ -25,6 +25,7 @@ public sealed class CatalogueService(
 {
     private const string DataBase = "https://raw.githubusercontent.com/PokemonTCG/pokemon-tcg-data/master";
     private const string DownloadedAtSetting = "catalogue_downloaded_at";
+    private const string PricedForSetting = "catalogue_priced_for";
     private static readonly TimeSpan StaleAfter = TimeSpan.FromDays(7);
 
     /// <summary>
@@ -100,7 +101,19 @@ public sealed class CatalogueService(
         return stale && Start(includeImages: ImageStats().Count > 0);
     }
 
-    private string? DownloadedAt()
+    /// <summary>Which price list and card list the stored prices came from.</summary>
+    public string? PricedFor
+    {
+        get
+        {
+            string? value = null;
+            CurrentVault.With(CurrentVault.Default, () => value = settings.Get(PricedForSetting));
+            return value;
+        }
+        set => CurrentVault.With(CurrentVault.Default, () => settings.Set(PricedForSetting, value ?? ""));
+    }
+
+    public string? DownloadedAt()
     {
         string? value = null;
         CurrentVault.With(CurrentVault.Default, () => value = settings.Get(DownloadedAtSetting));
@@ -550,18 +563,82 @@ public sealed class CatalogueService(
         return doc.RootElement.Clone();
     }
 
-    /// <summary>Every card in a set, as published.</summary>
+    /// <summary>Every card in a set, with the prices held for it.</summary>
     public List<(string Id, string Payload)> PayloadsInSet(string setId)
     {
         using var conn = Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT id, payload FROM catalogue WHERE set_id = $setId COLLATE NOCASE AND payload IS NOT NULL";
+        cmd.CommandText = """
+            SELECT id, payload, tcgplayer FROM catalogue
+            WHERE set_id = $setId COLLATE NOCASE AND payload IS NOT NULL
+            """;
         cmd.Parameters.AddWithValue("$setId", setId);
 
         var results = new List<(string, string)>();
         using var r = cmd.ExecuteReader();
-        while (r.Read()) results.Add((r.GetString(0), r.GetString(1)));
+        while (r.Read())
+            results.Add((r.GetString(0), WithPrices(r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2))));
         return results;
+    }
+
+    private static string WithPrices(string payload, string? prices)
+    {
+        if (prices is null) return payload;
+
+        var card = System.Text.Json.Nodes.JsonNode.Parse(payload)!.AsObject();
+        card["tcgplayer"] = System.Text.Json.Nodes.JsonNode.Parse(prices);
+        return card.ToJsonString();
+    }
+
+    private string? StoredPrices(string cardId)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT tcgplayer FROM catalogue WHERE id = $id";
+        cmd.Parameters.AddWithValue("$id", cardId);
+        return cmd.ExecuteScalar() as string;
+    }
+
+    /// <summary>Every card as the price list needs to see it, grouped by set name.</summary>
+    public List<(string SetName, List<(string Id, string Name, string Number)> Cards)> CardsBySet()
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT set_name, id, name, number FROM catalogue
+            WHERE set_name IS NOT NULL AND number IS NOT NULL ORDER BY set_name
+            """;
+
+        var sets = new List<(string SetName, List<(string, string, string)> Cards)>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            var set = r.GetString(0);
+            if (sets.Count == 0 || sets[^1].SetName != set) sets.Add((set, []));
+            sets[^1].Cards.Add((r.GetString(1), r.GetString(2), r.GetString(3)));
+        }
+        return sets;
+    }
+
+    /// <summary>Stores today's price block for each card given.</summary>
+    public void SavePrices(IReadOnlyDictionary<string, string> prices)
+    {
+        using var conn = Open();
+        using var tx = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "UPDATE catalogue SET tcgplayer = $prices WHERE id = $id";
+        var block = cmd.Parameters.Add("$prices", Microsoft.Data.Sqlite.SqliteType.Text);
+        var id = cmd.Parameters.Add("$id", Microsoft.Data.Sqlite.SqliteType.Text);
+
+        foreach (var (card, json) in prices)
+        {
+            id.Value = card;
+            block.Value = json;
+            cmd.ExecuteNonQuery();
+        }
+
+        tx.Commit();
     }
 
     /// <summary>The set objects for every set in the catalogue.</summary>
@@ -584,11 +661,15 @@ public sealed class CatalogueService(
     /// <summary>
     /// The card ready to store. Falls back to what the catalogue's columns hold when the
     /// whole card hasn't been downloaded yet, so adding still works mid-upgrade. It
-    /// carries no price; TCGCSV supplies that.
+    /// carries the day's prices when they're held.
     /// </summary>
     public JsonElement? Payload(string cardId)
     {
-        if (StoredPayload(cardId) is { } stored) return stored;
+        if (StoredPayload(cardId) is { } stored)
+        {
+            using var priced = JsonDocument.Parse(WithPrices(stored.GetRawText(), StoredPrices(cardId)));
+            return priced.RootElement.Clone();
+        }
         if (Get(cardId) is not { } card) return null;
 
         var imageSmall = ImageUrlFor(cardId);

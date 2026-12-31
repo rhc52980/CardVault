@@ -4,12 +4,13 @@ namespace CardVault.Services;
 
 /// <summary>
 /// Keeps what the app needs on this machine: the card catalogue, refreshed weekly,
-/// and the artwork for every card anyone here owns or wants. Once both are here,
+/// its prices, refreshed daily, and the artwork for every card anyone here owns or wants. Once both are here,
 /// an outside service going away can't empty the collection of details or pictures.
 /// </summary>
 public sealed class CardDataRefresher(
     CatalogueService catalogue,
     Db db,
+    TcgCsvFeed feed,
     VaultRegistry vaults,
     IServiceScopeFactory scopes,
     ILogger<CardDataRefresher> log) : BackgroundService
@@ -29,6 +30,7 @@ public sealed class CardDataRefresher(
                 {
                     catalogue.RefreshIfStale();
                     while (catalogue.IsRunning) await Task.Delay(TimeSpan.FromSeconds(5), ct);
+                    await PriceCatalogueAsync(ct);
                     await SaveArtworkAsync(ct);
                 }
                 catch (Exception e) when (!ct.IsCancellationRequested)
@@ -43,6 +45,30 @@ public sealed class CardDataRefresher(
         {
             // Shutting down.
         }
+    }
+
+    /// <summary>
+    /// Prices the whole card list, once for each new price list TCGCSV publishes. About
+    /// two requests per set, paced by the feed.
+    /// </summary>
+    private async Task PriceCatalogueAsync(CancellationToken ct)
+    {
+        if (await feed.LatestDateAsync(ct) is not { } date) return;
+
+        var stamp = $"{date}|{catalogue.DownloadedAt()}";
+        if (catalogue.PricedFor == stamp) return;
+
+        var priced = 0;
+        foreach (var (setName, cards) in catalogue.CardsBySet())
+        {
+            // Unreachable part-way through: leave the stamp so it is done again.
+            if (await feed.PriceSetAsync(setName, cards, ct) is not { } prices) return;
+            catalogue.SavePrices(prices);
+            priced += prices.Count;
+        }
+
+        catalogue.PricedFor = stamp;
+        log.LogInformation("Priced {Count} cards in the card list, prices of {Date}", priced, date);
     }
 
     private async Task SaveArtworkAsync(CancellationToken ct)

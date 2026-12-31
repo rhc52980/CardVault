@@ -437,6 +437,13 @@ said.
 This matters most for sealed product, which usually has no other price at all —
 eBay asking prices need configuring, and nothing else quotes a booster box.
 
+## Jumbo cards
+
+Choose **Jumbo cards** on **Add cards** to find the oversized cards, by name, number or
+a pasted TCGplayer product link. They're priced daily like the rest of your collection,
+and don't count towards set completion. To import one from a CSV, give its Card ID
+(`jumbo-531864`, the number in its TCGplayer link).
+
 ## Searching the catalogue
 
 The search box on **Add cards** reads what you typed rather than assuming everything
@@ -634,7 +641,7 @@ stops being offered, since there's nothing to review or undo.
 ## Setup
 
 **The card list** downloads itself the first time CardVault starts (about a minute)
-and updates weekly. **Settings → Card list** shows when, and can also download every
+and updates weekly, and every card in it is priced once a day. **Settings → Card list** shows when, and can also download every
 card's picture (about 450 MB). Pictures of cards you own or want are saved
 automatically either way.
 
