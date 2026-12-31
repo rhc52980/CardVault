@@ -209,9 +209,18 @@ export default function App() {
 
         <footer className="mt-16 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2 border-t border-edge pt-5 text-xs text-mute">
           <span>
-            Card data and prices from{' '}
-            <a href="https://pokemontcg.io" target="_blank" rel="noreferrer" className="text-arc hover:underline">
-              pokemontcg.io
+            Card data from{' '}
+            <a
+              href="https://github.com/PokemonTCG/pokemon-tcg-data"
+              target="_blank"
+              rel="noreferrer"
+              className="text-arc hover:underline"
+            >
+              pokemon-tcg-data
+            </a>
+            , prices from{' '}
+            <a href="https://tcgcsv.com" target="_blank" rel="noreferrer" className="text-arc hover:underline">
+              TCGCSV
             </a>
             . Prices are TCGplayer market values and refresh daily.
           </span>

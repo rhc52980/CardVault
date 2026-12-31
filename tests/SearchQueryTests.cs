@@ -9,6 +9,19 @@ namespace CardVault.Tests;
 /// </summary>
 public class SearchQueryTests
 {
+    /// <summary>The parsed intent written out compactly, so each case reads as one line.</summary>
+    private static string? Build(string? input, string? setId)
+    {
+        var intent = SearchQuery.Parse(input, setId);
+        var parts = new List<string>();
+        if (intent.Raw is { } raw) parts.Add(raw);
+        else if (intent.Name is { } name) parts.Add($"name:\"*{name}*\"");
+        if (intent.Number is { } number) parts.Add($"number:{number}");
+        if (intent.PrintedTotal is { } total) parts.Add($"set.printedTotal:{total}");
+        if (intent.SetId is { } set) parts.Add($"set.id:{set}");
+        return parts.Count == 0 ? null : string.Join(" ", parts);
+    }
+
     // ------------------------------------------------ numbers off a physical card
 
     [Theory]
@@ -19,7 +32,7 @@ public class SearchQueryTests
     [InlineData("SV49", "number:SV49")]
     [InlineData("H5", "number:H5")]
     public void Bare_numbers_search_by_collector_number(string input, string expected)
-        => Assert.Equal(expected, SearchQuery.Build(input, null));
+        => Assert.Equal(expected, Build(input, null));
 
     /// <summary>
     /// Modern cards pad the collector number — "056/094" — but the catalogue stores
@@ -31,7 +44,7 @@ public class SearchQueryTests
     [InlineData("007", "number:7")]
     [InlineData("0004", "number:4")]
     public void Padded_numbers_lose_their_leading_zeros(string input, string expected)
-        => Assert.Equal(expected, SearchQuery.Build(input, null));
+        => Assert.Equal(expected, Build(input, null));
 
     /// <summary>
     /// Prefixed numbers keep their padding: "SWSH039" is stored with its zeros and
@@ -47,11 +60,11 @@ public class SearchQueryTests
     [InlineData("TG01", "number:TG01")]
     [InlineData("XY01", "number:XY01")]
     public void Prefixed_numbers_keep_theirs(string input, string expected)
-        => Assert.Equal(expected, SearchQuery.Build(input, null));
+        => Assert.Equal(expected, Build(input, null));
 
     [Fact]
     public void A_number_that_is_all_zeros_stays_a_number()
-        => Assert.Equal("number:0", SearchQuery.Build("000", null));
+        => Assert.Equal("number:0", Build("000", null));
 
     [Theory]
     [InlineData("4/102", "number:4 set.printedTotal:102")]
@@ -61,7 +74,7 @@ public class SearchQueryTests
     [InlineData("4 / 102", "number:4 set.printedTotal:102")]
     [InlineData("TG12/TG30", "number:TG12")] // non-numeric total can't filter on printedTotal
     public void Number_over_total_uses_the_denominator_to_pick_the_set(string input, string expected)
-        => Assert.Equal(expected, SearchQuery.Build(input, null));
+        => Assert.Equal(expected, Build(input, null));
 
     /// <summary>
     /// Secret rares are numbered past the printed total — "103/102". The set still
@@ -69,7 +82,7 @@ public class SearchQueryTests
     /// </summary>
     [Fact]
     public void Secret_rares_numbered_beyond_the_set_total_still_resolve()
-        => Assert.Equal("number:103 set.printedTotal:102", SearchQuery.Build("103/102", null));
+        => Assert.Equal("number:103 set.printedTotal:102", Build("103/102", null));
 
     // ------------------------------------------------------------ names vs numbers
 
@@ -77,7 +90,7 @@ public class SearchQueryTests
     [InlineData("charizard", "name:\"*charizard*\"")]
     [InlineData("Team Magma's Groudon", "name:\"*Team Magma's Groudon*\"")]
     public void Words_search_by_name(string input, string expected)
-        => Assert.Equal(expected, SearchQuery.Build(input, null));
+        => Assert.Equal(expected, Build(input, null));
 
     /// <summary>
     /// The trap: a name ending in a digit must not be read as a collector number.
@@ -86,7 +99,7 @@ public class SearchQueryTests
     [InlineData("Porygon2")]
     [InlineData("Rotom")]
     public void Names_ending_in_digits_are_not_mistaken_for_numbers(string input)
-        => Assert.StartsWith("name:", SearchQuery.Build(input, null));
+        => Assert.StartsWith("name:", Build(input, null));
 
     [Theory]
     [InlineData("charizard 4", "name:\"*charizard*\" number:4")]
@@ -94,7 +107,7 @@ public class SearchQueryTests
     [InlineData("charizard 056/094", "name:\"*charizard*\" number:56 set.printedTotal:94")]
     [InlineData("iron valiant 089", "name:\"*iron valiant*\" number:89")]
     public void A_name_followed_by_a_number_uses_both(string input, string expected)
-        => Assert.Equal(expected, SearchQuery.Build(input, null));
+        => Assert.Equal(expected, Build(input, null));
 
     /// <summary>
     /// The slash is the slowest key in the sequence, and typing the number off the
@@ -108,7 +121,7 @@ public class SearchQueryTests
     [InlineData("056-094", "number:56 set.printedTotal:94")]
     [InlineData("4 - 102", "number:4 set.printedTotal:102")]
     public void A_space_or_hyphen_separates_the_pair_like_a_slash(string input, string expected)
-        => Assert.Equal(expected, SearchQuery.Build(input, null));
+        => Assert.Equal(expected, Build(input, null));
 
     /// <summary>
     /// Typed with no separator at all. Ambiguous in principle — "45094" could be
@@ -123,13 +136,13 @@ public class SearchQueryTests
     [InlineData("56094", "number:56 set.printedTotal:94")]
     [InlineData("189198", "number:189 set.printedTotal:198")]
     public void A_run_of_digits_splits_into_number_and_total(string input, string expected)
-        => Assert.Equal(expected, SearchQuery.Build(input, null));
+        => Assert.Equal(expected, Build(input, null));
 
     [Fact]
     public void Where_two_readings_survive_the_three_digit_total_wins()
         // "1264" is both 1/264 and 12/64. Modern sets are overwhelmingly
         // three-digit, so that is the guess; type the slash for the other.
-        => Assert.Equal("number:1 set.printedTotal:264", SearchQuery.Build("1264", null));
+        => Assert.Equal("number:1 set.printedTotal:264", Build("1264", null));
 
     [Theory]
     [InlineData("4", "number:4")]
@@ -137,12 +150,12 @@ public class SearchQueryTests
     [InlineData("102", "number:102")]
     public void Short_numbers_are_never_split(string input, string expected)
         // Splitting "102" into 1/02 would be actively wrong — it is a card number.
-        => Assert.Equal(expected, SearchQuery.Build(input, null));
+        => Assert.Equal(expected, Build(input, null));
 
     [Fact]
     public void A_run_that_cannot_be_a_pair_stays_a_number()
         // 0045: every split leaves a card numbered zero, so it is just a number.
-        => Assert.Equal("number:45", SearchQuery.Build("0045", null));
+        => Assert.Equal("number:45", Build("0045", null));
 
     [Fact]
     public void A_name_followed_by_a_spaced_pair_still_splits_correctly()
@@ -150,14 +163,14 @@ public class SearchQueryTests
         // would be a card called "charizard 4" numbered 102.
         => Assert.Equal(
             "name:\"*charizard*\" number:4 set.printedTotal:102",
-            SearchQuery.Build("charizard 4 102", null));
+            Build("charizard 4 102", null));
 
     [Fact]
     public void A_two_word_name_with_one_number_is_not_read_as_a_pair()
         // "valiant 89" cannot be a pair — "valiant" has no digits in it.
         => Assert.Equal(
             "name:\"*iron valiant*\" number:89",
-            SearchQuery.Build("iron valiant 89", null));
+            Build("iron valiant 89", null));
 
     /// <summary>
     /// "Charizard V" and "Charizard ex" end in a word, not a number — the whole
@@ -167,7 +180,7 @@ public class SearchQueryTests
     [InlineData("Charizard V")]
     [InlineData("Charizard ex")]
     public void Suffixes_that_are_not_numbers_stay_part_of_the_name(string input)
-        => Assert.Equal($"name:\"*{input}*\"", SearchQuery.Build(input, null));
+        => Assert.Equal($"name:\"*{input}*\"", Build(input, null));
 
     // ------------------------------------------------------------- passthrough
 
@@ -175,25 +188,29 @@ public class SearchQueryTests
     [InlineData("number:4")]
     [InlineData("rarity:\"Rare Holo\" types:Fire")]
     [InlineData("set.id:base1 number:4")]
-    public void Raw_api_syntax_is_passed_through_untouched(string input)
-        => Assert.Equal(input, SearchQuery.Build(input, null));
+    public void Field_syntax_is_recognised(string input)
+        => Assert.Equal(input, Build(input, null));
+
+    [Fact]
+    public void A_card_with_a_colon_in_its_name_is_still_a_name()
+        => Assert.Equal("name:\"*Type: Null*\"", Build("Type: Null", null));
 
     // ------------------------------------------------------------- set filter
 
     [Fact]
     public void The_set_dropdown_is_combined_with_whatever_was_typed()
-        => Assert.Equal("name:\"*charizard*\" set.id:base1", SearchQuery.Build("charizard", "base1"));
+        => Assert.Equal("name:\"*charizard*\" set.id:base1", Build("charizard", "base1"));
 
     [Fact]
     public void The_set_dropdown_works_on_its_own()
-        => Assert.Equal("set.id:base1", SearchQuery.Build(null, "base1"));
+        => Assert.Equal("set.id:base1", Build(null, "base1"));
 
     [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]
     public void Nothing_typed_and_no_set_means_no_query(string? input)
-        => Assert.Null(SearchQuery.Build(input, null));
+        => Assert.Null(Build(input, null));
 
     // ---------------------------------------------------------------- injection
 
@@ -204,7 +221,7 @@ public class SearchQueryTests
     [Fact]
     public void Quotes_and_brackets_are_stripped_from_typed_text()
     {
-        var built = SearchQuery.Build("chari\"zard (x)", null);
+        var built = Build("chari\"zard (x)", null);
         Assert.Equal("name:\"*charizard x*\"", built);
     }
 }

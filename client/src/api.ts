@@ -465,18 +465,6 @@ export const api = {
     return fetch('/api/settings').then(json<AppSettings>)
   },
 
-  saveApiKey(apiKey: string) {
-    return fetch('/api/settings/api-key', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ apiKey }),
-    }).then(json<{ saved: boolean; reachable: boolean; apiKey?: ApiKeyStatus }>)
-  },
-
-  clearApiKey() {
-    return fetch('/api/settings/api-key', { method: 'DELETE' }).then(json<{ apiKey: ApiKeyStatus }>)
-  },
-
   saveEbayCredentials(clientId: string, clientSecret: string) {
     return fetch('/api/settings/ebay', {
       method: 'PUT',
@@ -515,18 +503,6 @@ export const api = {
 
   cancelCatalogue() {
     return post<CatalogueStatus>('/api/catalogue/cancel', {})
-  },
-
-  setCatalogueEnabled(enabled: boolean) {
-    return fetch('/api/catalogue/enabled', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled }),
-    }).then(json<CatalogueStatus>)
-  },
-
-  deleteCatalogue() {
-    return fetch('/api/catalogue', { method: 'DELETE' }).then(json<CatalogueStatus>)
   },
 
   createBackup() {

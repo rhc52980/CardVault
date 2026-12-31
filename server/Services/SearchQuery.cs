@@ -6,16 +6,10 @@ namespace CardVault.Services;
 /// <summary>
 /// What someone meant by what they typed, before it's aimed at anything.
 ///
-/// Parsing and rendering are separate because the same box now feeds two very
-/// different things: a pokemontcg.io query string, and SQL against the offline
-/// catalogue. Working out that "056/094" is a collector number is the hard part and
-/// there should only ever be one copy of it.
+/// Parsing is kept apart from the SQL it becomes because working out that "056/094"
+/// is a collector number is the hard part, and import uses it too.
 /// </summary>
-/// <param name="Raw">
-/// Set when the input used the API's own field syntax, which is passed through
-/// untouched. The catalogue can't honour arbitrary API fields, so this is also the
-/// signal that a query can't be served locally.
-/// </param>
+/// <param name="Raw">Set when the input used field syntax, which can't be searched.</param>
 public sealed record SearchIntent(
     string? Name,
     string? Number,
@@ -26,23 +20,20 @@ public sealed record SearchIntent(
     /// <summary>True when there's nothing to search for at all.</summary>
     public bool IsEmpty => Name is null && Number is null && PrintedTotal is null && SetId is null && Raw is null;
 
-    /// <summary>
-    /// Whether the offline catalogue can answer this. Raw API syntax can't be
-    /// translated field-for-field, so those queries stay with the API.
-    /// </summary>
+    /// <summary>Whether the catalogue can answer this.</summary>
     public bool CanRunLocally => Raw is null && !IsEmpty;
 }
 
 /// <summary>
-/// Turns what someone typed into a pokemontcg.io query.
+/// Turns what someone typed into a catalogue search.
 ///
 /// The important case is working through a physical stack: you're holding a card
 /// reading "4/102", so typing that should find that card. Treating a bare number
 /// as part of a card's *name* — which is what a naive wildcard search does — is
 /// almost never what was meant.
 ///
-/// The denominator does most of the work. It's the set's printed total, and both
-/// the API and the offline catalogue can filter on it directly, so "4/102" narrows
+/// The denominator does most of the work. It's the set's printed total, and the
+/// catalogue can filter on it directly, so "4/102" narrows
 /// 20,000-odd cards to about two without needing to know which set that is.
 /// </summary>
 public static partial class SearchQuery
@@ -74,6 +65,11 @@ public static partial class SearchQuery
         RegexOptions.CultureInvariant)]
     private static partial Regex NumberOverTotal();
 
+    [GeneratedRegex(
+        @"(^|\s)(name|number|rarity|types|subtypes|supertype|artist|hp|set\.\w+|legalities\.\w+|nationalPokedexNumbers):\S",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex FieldSyntax();
+
     /// <summary>Works out what was meant. Rendering it is someone else's job.</summary>
     public static SearchIntent Parse(string? input, string? setId)
     {
@@ -82,9 +78,10 @@ public static partial class SearchQuery
 
         if (text.Length == 0) return new SearchIntent(null, null, null, set, null);
 
-        // Anything with a colon is the API's own syntax — pass it through so power
-        // users keep full access to fields we don't special-case.
-        if (text.Contains(':')) return new SearchIntent(null, null, null, set, text);
+        // Field searches ("rarity:...") were the old card API's own syntax. They're
+        // recognised so the search box can say so. A colon alone isn't enough:
+        // "Type: Null" is a card.
+        if (FieldSyntax().IsMatch(text)) return new SearchIntent(null, null, null, set, text);
 
         // "4/102" — number plus the set's printed total.
         if (NumberOverTotal().Match(text) is { Success: true } slash)
@@ -132,29 +129,11 @@ public static partial class SearchQuery
         return new SearchIntent(Clean(text), null, null, set, null);
     }
 
-    /// <summary>The pokemontcg.io form.</summary>
-    public static string? Build(string? input, string? setId)
-    {
-        var intent = Parse(input, setId);
-        var parts = new List<string>();
-
-        if (intent.Raw is { } raw) parts.Add(raw);
-        else if (intent.Name is { } name) parts.Add($"name:\"*{name}*\"");
-
-        if (intent.Number is { } number) parts.Add($"number:{number}");
-        if (intent.PrintedTotal is { } total) parts.Add($"set.printedTotal:{total}");
-        if (intent.SetId is { } set) parts.Add($"set.id:{set}");
-
-        return parts.Count == 0 ? null : string.Join(" ", parts);
-    }
-
     /// <summary>
     /// The same intent as a WHERE clause over the offline catalogue, with its
-    /// parameters. Names match on substring, the way the API's wildcard search does,
-    /// so the two paths return the same cards for the same typing.
+    /// parameters. Names match on substring.
     ///
-    /// Returns null for a query the catalogue can't answer, which is the caller's
-    /// cue to fall back to the API rather than to return nothing.
+    /// Returns null for a query the catalogue can't answer.
     /// </summary>
     public static (string Where, Dictionary<string, object> Parameters)? ToSql(SearchIntent intent)
     {
@@ -166,7 +145,7 @@ public static partial class SearchQuery
         if (intent.Name is { } name)
         {
             // LIKE is case-insensitive for ASCII in SQLite by default, which matches
-            // how the API treats a name search.
+            // what people expect of a name search.
             clauses.Add(@"name LIKE $name ESCAPE '\'");
             parameters["$name"] = $"%{Escape(name)}%";
         }

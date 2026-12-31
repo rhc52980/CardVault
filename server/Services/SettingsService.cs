@@ -11,7 +11,7 @@ public sealed record EbayCredentials(string ClientId, string ClientSecret);
 public sealed record ScrydexCredentials(string ApiKey, string TeamId);
 
 /// <summary>
-/// App settings, and in particular the pokemontcg.io API key.
+/// App settings.
 ///
 /// The key is resolved fresh on each request rather than baked in at startup, so
 /// entering one in the UI takes effect immediately without a restart. A key saved
@@ -20,7 +20,6 @@ public sealed record ScrydexCredentials(string ApiKey, string TeamId);
 /// </summary>
 public sealed class SettingsService(Db db, IConfiguration config)
 {
-    private const string ApiKeySetting = "pokemontcg_api_key";
     private const string PreferredSourceSetting = "preferred_price_source";
     private const string EbayClientIdSetting = "ebay_client_id";
     private const string EbayClientSecretSetting = "ebay_client_secret";
@@ -64,34 +63,6 @@ public sealed class SettingsService(Db db, IConfiguration config)
         get => Get(PreferredSourceSetting) is { Length: > 0 } s ? s : "tcgplayer";
         set => Set(PreferredSourceSetting, value);
     }
-
-    /// <summary>The key to use right now, or null if none is configured anywhere.</summary>
-    public string? GetApiKey()
-    {
-        var stored = Get(ApiKeySetting);
-        if (!string.IsNullOrWhiteSpace(stored)) return stored;
-
-        var fromConfig = config["PokemonTcg:ApiKey"] ?? config["POKEMONTCG_API_KEY"];
-        return string.IsNullOrWhiteSpace(fromConfig) ? null : fromConfig;
-    }
-
-    public ApiKeyStatus GetApiKeyStatus()
-    {
-        var stored = Get(ApiKeySetting);
-        if (!string.IsNullOrWhiteSpace(stored))
-            return new ApiKeyStatus(true, Mask(stored), "Saved in this app");
-
-        var fromConfig = config["PokemonTcg:ApiKey"] ?? config["POKEMONTCG_API_KEY"];
-        if (!string.IsNullOrWhiteSpace(fromConfig))
-            return new ApiKeyStatus(true, Mask(fromConfig), "appsettings.Local.json or environment");
-
-        return new ApiKeyStatus(false, null, "Not set");
-    }
-
-    public void SetApiKey(string key) => Set(ApiKeySetting, key.Trim());
-
-    /// <summary>Removes the saved key, falling back to config or environment if present.</summary>
-    public void ClearApiKey() => Delete(ApiKeySetting);
 
     /// <summary>
     /// eBay credentials, or null if either half is missing.

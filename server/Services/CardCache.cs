@@ -6,9 +6,9 @@ using CardVault.Data;
 namespace CardVault.Services;
 
 /// <summary>
-/// Local mirror of card metadata. Every card we see from the API gets stored here,
-/// so the collection view renders instantly and works offline, and so a big
-/// collection doesn't burn through the API rate limit on every page load.
+/// The cards you've looked at or own, with their prices. The catalogue says what every
+/// card is; this remembers what these ones are worth, and keeps the collection view
+/// instant and working offline.
 /// </summary>
 public sealed class CardCache(Db db)
 {
@@ -36,21 +36,28 @@ public sealed class CardCache(Db db)
     }
 
     /// <summary>
-    /// The payload to store: the incoming card, but keeping the stored TCGplayer
-    /// prices when they are newer. Search and the set browser re-save cards from
-    /// pokemontcg.io, whose prices are older than the ones from TCGCSV.
+    /// The payload to store: the incoming card, but keeping prices it doesn't carry.
+    /// The catalogue has no prices at all, so re-saving a card from it must not wipe
+    /// them, and an older TCGplayer block must not replace a newer one.
     /// </summary>
     internal static string KeepNewerPrices(string? stored, JsonElement incoming)
     {
         if (stored is null) return incoming.GetRawText();
 
         using var old = JsonDocument.Parse(stored);
-        var oldDate = Pricing.TcgUpdatedAt(old.RootElement);
-        if (oldDate is null || string.CompareOrdinal(oldDate, Pricing.TcgUpdatedAt(incoming) ?? "") <= 0)
-            return incoming.GetRawText();
-
         var merged = JsonNode.Parse(incoming.GetRawText())!.AsObject();
-        merged["tcgplayer"] = JsonNode.Parse(old.RootElement.GetProperty("tcgplayer").GetRawText());
+
+        if (old.RootElement.TryGetProperty("cardmarket", out var market) && merged["cardmarket"] is null)
+            merged["cardmarket"] = JsonNode.Parse(market.GetRawText());
+
+        if (old.RootElement.TryGetProperty("tcgplayer", out var tcg))
+        {
+            var oldDate = Pricing.TcgUpdatedAt(old.RootElement) ?? "";
+            if (merged["tcgplayer"] is null
+                || string.CompareOrdinal(oldDate, Pricing.TcgUpdatedAt(incoming) ?? "") > 0)
+                merged["tcgplayer"] = JsonNode.Parse(tcg.GetRawText());
+        }
+
         return merged.ToJsonString();
     }
 
@@ -112,7 +119,7 @@ public sealed class CardCache(Db db)
     /// <summary>
     /// Looks for already-cached cards matching any combination of set, number and
     /// name. CSV imports lean on this hard: re-importing a file, or a file with many
-    /// cards from one set, resolves entirely offline instead of re-querying the API.
+    /// cards from one set, resolves from what is already priced.
     /// </summary>
     public List<string> FindPayloads(string? setId, string? number, string? name, int limit = 12)
     {

@@ -456,7 +456,6 @@ export interface PriceRefreshProgress {
 }
 
 export interface CatalogueStatus {
-  enabled: boolean
   cards: number
   images: number
   imageBytes: number
@@ -481,7 +480,6 @@ export interface UpdateStatus {
 }
 
 export interface AppSettings {
-  apiKey: ApiKeyStatus
   /** eBay credentials. Only the App ID is ever echoed back, and masked at that. */
   ebay: ApiKeyStatus
   /** Scrydex credentials, for Japanese cards. Only the API key is echoed, masked. */
@@ -616,7 +614,7 @@ export interface ImportBatchSummary {
   modified: number
 }
 
-/** Full card payload straight from pokemontcg.io, used by the detail panel. */
+/** Full card payload, used by the detail panel. */
 export interface FullCard extends Record<string, unknown> {
   id: string
   name: string

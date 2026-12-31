@@ -15,7 +15,7 @@ namespace CardVault.Services;
 /// </summary>
 public sealed class PriceSnapshotService(
     Db db,
-    PokemonTcgClient api,
+    CatalogueService catalogue,
     CardCache cache,
     IEnumerable<IPriceSource> sources,
     // Only for knowing which source's prices are the ones on screen. Every registered
@@ -51,7 +51,7 @@ public sealed class PriceSnapshotService(
     /// Refreshes prices now, in the background, and reports whether it started.
     ///
     /// Returns false when one is already running rather than queueing a second: two
-    /// concurrent sweeps would double the API load to reach the same answer, and the
+    /// concurrent sweeps would double the load to reach the same answer, and the
     /// daily timer can be part-way through one at any moment.
     /// </summary>
     public bool StartRefresh(bool onlyMissing = false)
@@ -78,7 +78,7 @@ public sealed class PriceSnapshotService(
     /// This is for cards added from the offline catalogue, which arrive with no price
     /// and a guessed printing because nothing touched the network. The add itself
     /// stays instant and cannot fail; this catches up a few seconds later. When it
-    /// doesn't — the API being the API — the daily refresh gets it within the day,
+    /// doesn't, the daily refresh gets it within the day,
     /// which is why there is deliberately no retry here.
     /// </summary>
     public void QueueEnrich(string cardId)
@@ -126,7 +126,7 @@ public sealed class PriceSnapshotService(
     {
         try
         {
-            var (card, _) = await CurrentCardAsync(cardId, ct);
+            var card = await CurrentCardAsync(cardId, ct);
             if (card is null) return false;
 
             await RecordFromAllSourcesAsync(
@@ -203,8 +203,8 @@ public sealed class PriceSnapshotService(
         var captured = 0;
 
         // Counted apart from `captured` so the progress bar measures how far through
-        // the collection we are, not how many cards the API happened to answer for.
-        // A run where pokemontcg.io refuses half the cards has still finished; a bar
+        // the collection we are, not how many cards had a current price.
+        // A run where half the cards had no current price has still finished; a bar
         // stopping at 50% with no explanation just looks broken.
         var processed = 0;
 
@@ -235,10 +235,9 @@ public sealed class PriceSnapshotService(
             else
             {
                 JsonElement? card;
-                bool askedApi;
                 try
                 {
-                    (card, askedApi) = await CurrentCardAsync(id, ct);
+                    card = await CurrentCardAsync(id, ct);
                 }
                 catch (Exception e) when (!ct.IsCancellationRequested)
                 {
@@ -251,9 +250,6 @@ public sealed class PriceSnapshotService(
 
                 await RecordFromAllSourcesAsync(id, card.Value, today, ct);
                 captured++;
-
-                // Gentle pacing so a large collection doesn't trip the API's rate limit.
-                if (askedApi) await Task.Delay(TimeSpan.FromMilliseconds(250), ct);
             }
         }
 
@@ -286,7 +282,7 @@ public sealed class PriceSnapshotService(
             _refresh = _refresh with
             {
                 Running = false,
-                // Says so plainly when the API refused some of them, rather than
+                // Says so plainly when some had no current price, rather than
                 // leaving a short count to be puzzled over.
                 Detail = captured < processed ? $"{captured} of {processed} refreshed" : null,
                 FinishedAt = DateTime.UtcNow.ToString("o"),
@@ -295,47 +291,22 @@ public sealed class PriceSnapshotService(
     }
 
     /// <summary>
-    /// The card with today's prices, saved to the cache, and whether pokemontcg.io
-    /// had to be asked. A card already fetched from there once only needs new prices,
-    /// which come from TCGCSV, so its flakiness no longer leaves prices unrefreshed.
+    /// The card with today's prices, saved to the cache, or null when there is no
+    /// current price for it — recording then would file an old figure under today.
+    /// Card details are brought up to date from the catalogue on the way.
     /// </summary>
-    private async Task<(JsonElement? Card, bool AskedApi)> CurrentCardAsync(string cardId, CancellationToken ct)
+    private async Task<JsonElement?> CurrentCardAsync(string cardId, CancellationToken ct)
     {
-        JsonElement? stored = null;
-        if (cache.GetPayload(cardId) is { } payload)
-        {
-            using var doc = JsonDocument.Parse(payload);
-            stored = doc.RootElement.Clone();
-        }
+        if (catalogue.StoredPayload(cardId) is { } listed) cache.Upsert(listed);
 
-        if (stored is { } have && CameFromApi(have) && await feed.ApplyAsync(have, ct) is { } repriced)
-        {
-            cache.Upsert(repriced);
-            return (repriced, false);
-        }
+        if (cache.GetPayload(cardId) is not { } payload) return null;
 
-        JsonElement? fetched = null;
-        Exception? failure = null;
-        try { fetched = await api.GetCardAsync(cardId, ct); }
-        catch (Exception e) when (!ct.IsCancellationRequested) { failure = e; }
+        using var doc = JsonDocument.Parse(payload);
+        if (await feed.ApplyAsync(doc.RootElement, ct) is not { } repriced) return null;
 
-        if ((fetched ?? stored) is not { } card) return failure is null ? (null, true) : throw failure;
-
-        var current = await feed.ApplyAsync(card, ct);
-
-        // Nothing new from either side: leave the cache alone rather than re-recording
-        // an old figure under today's date.
-        if (current is null && fetched is null) return failure is null ? (null, true) : throw failure;
-
-        cache.Upsert(current ?? card);
-        return (current ?? card, true);
+        cache.Upsert(repriced);
+        return repriced;
     }
-
-    /// <summary>Cards seeded from the offline catalogue carry neither block.</summary>
-    private static bool CameFromApi(JsonElement card)
-        => card.TryGetProperty("cardmarket", out _)
-           || (card.TryGetProperty("tcgplayer", out var t)
-               && t.ValueKind == JsonValueKind.Object && t.TryGetProperty("url", out _));
 
     /// <summary>
     /// Writes today's prices for a single card straight from what's already cached.

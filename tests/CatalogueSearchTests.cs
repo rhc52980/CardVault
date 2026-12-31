@@ -120,7 +120,6 @@ public class CatalogueSearchTests
         // is that neither path silently drops a query the other would have answered.
         var intent = SearchQuery.Parse(typed, null);
 
-        Assert.NotNull(SearchQuery.Build(typed, null));
         Assert.True(intent.CanRunLocally);
         Assert.NotNull(SearchQuery.ToSql(intent));
     }

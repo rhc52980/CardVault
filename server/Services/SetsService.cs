@@ -6,28 +6,15 @@ using CardVault.Models;
 namespace CardVault.Services;
 
 /// <summary>
-/// Set metadata and completion tracking. Sets are mirrored into SQLite so the
-/// browser still works when pokemontcg.io is having one of its bad days, and so
-/// completion percentages can be computed entirely from local data.
+/// Set metadata and completion tracking. Sets come from the catalogue and are mirrored
+/// into each collection's database, so completion is computed entirely from local data.
 /// </summary>
-public sealed class SetsService(Db db, PokemonTcgClient api, CardCache cache, ILogger<SetsService> log)
+public sealed class SetsService(Db db, CatalogueService catalogue, CardCache cache, TcgCsvFeed feed)
 {
-    /// <summary>
-    /// All sets with your completion against each. Refreshes from the API when it
-    /// can, and falls back to the cached copy when it can't.
-    /// </summary>
-    public async Task<List<SetSummary>> ListAsync(CancellationToken ct)
+    /// <summary>All sets with your completion against each.</summary>
+    public List<SetSummary> List()
     {
-        try
-        {
-            var res = await api.GetSetsAsync(ct);
-            if (res.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Array)
-                UpsertSets(data.EnumerateArray());
-        }
-        catch (Exception e)
-        {
-            log.LogWarning(e, "Could not refresh sets; serving the cached list");
-        }
+        UpsertSets(catalogue.Sets());
 
         var owned = OwnedBySet();
         return CachedSets()
@@ -45,43 +32,37 @@ public sealed class SetsService(Db db, PokemonTcgClient api, CardCache cache, IL
     /// </summary>
     public async Task<List<SetCard>> CardsInSetAsync(string setId, CancellationToken ct)
     {
-        var payloads = cache.FindPayloads(setId, null, null, limit: 1000);
+        var cards = catalogue.PayloadsInSet(setId).ToDictionary(c => c.Id, c => c.Payload);
 
-        // A partially-cached set would show phantom gaps, so only trust the cache
-        // once it holds the whole thing.
-        var expected = CachedSets().FirstOrDefault(s => s.Id == setId)?.Total ?? 0;
-        if (payloads.Count == 0 || (expected > 0 && payloads.Count < expected))
+        // What we've already priced wins over the catalogue's priceless copy.
+        foreach (var payload in cache.FindPayloads(setId, null, null, limit: 1000))
         {
-            payloads = await FetchSetAsync(setId, ct);
+            using var doc = JsonDocument.Parse(payload);
+            if (Text(doc.RootElement, "id") is { } id) cards[id] = payload;
         }
+
+        var repriced = new List<JsonElement>();
+        foreach (var (id, payload) in cards.ToList())
+        {
+            using var doc = JsonDocument.Parse(payload);
+            if (!Pricing.IsStale(doc.RootElement)) continue;
+
+            if (await feed.ApplyAsync(doc.RootElement, ct) is { } current)
+            {
+                repriced.Add(current);
+                cards[id] = current.GetRawText();
+            }
+        }
+
+        if (repriced.Count > 0) cache.UpsertMany(repriced);
 
         var owned = OwnedByCard();
 
-        return payloads
+        return cards.Values
             .Select(p => ToSetCard(p, owned))
             .OrderBy(c => c.NumberSort)
             .ThenBy(c => c.Number, StringComparer.OrdinalIgnoreCase)
             .ToList();
-    }
-
-    private async Task<List<string>> FetchSetAsync(string setId, CancellationToken ct)
-    {
-        var all = new List<JsonElement>();
-
-        for (var page = 1; page <= 4; page++)
-        {
-            var res = await api.SearchCardsAsync($"set.id:{setId}", page, 250, ct);
-            if (!res.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array) break;
-
-            var batch = data.EnumerateArray().Select(c => c.Clone()).ToList();
-            all.AddRange(batch);
-
-            var totalCount = res.TryGetProperty("totalCount", out var tc) ? tc.GetInt32() : all.Count;
-            if (all.Count >= totalCount || batch.Count == 0) break;
-        }
-
-        if (all.Count > 0) cache.UpsertMany(all);
-        return all.Select(c => c.GetRawText()).ToList();
     }
 
     // ------------------------------------------------------------------ storage

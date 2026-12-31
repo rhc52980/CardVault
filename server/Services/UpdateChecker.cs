@@ -6,7 +6,7 @@ namespace CardVault.Services;
 /// <summary>
 /// Optional, opt-in check for a newer release on GitHub. Off by default —
 /// "makes no outbound calls you didn't ask for" is worth keeping true, and the
-/// app already talks to pokemontcg.io only because you asked it to.
+/// app already talks to other services only because you asked it to.
 ///
 /// It only ever reads. Nothing is downloaded and nothing is installed; the app
 /// shows a badge linking to the release page and you run the updater yourself.

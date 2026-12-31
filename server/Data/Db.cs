@@ -4,7 +4,7 @@ namespace CardVault.Data;
 
 /// <summary>
 /// Owns the SQLite file and its schema. Everything the app knows lives here:
-/// cached card metadata from pokemontcg.io, the cards you actually own, and a
+/// cached card metadata, the cards you actually own, and a
 /// daily price snapshot so we can chart collection value over time.
 /// </summary>
 public sealed class Db(DataPaths paths)
@@ -273,13 +273,12 @@ public sealed class Db(DataPaths paths)
                 value TEXT
             );
 
-            -- An optional offline copy of the whole card catalogue, downloaded from
-            -- the pokemon-tcg-data repository so that finding a card never waits on
-            -- pokemontcg.io. Deliberately its OWN table rather than rows in `cards`:
-            -- `cards` means "we hold a real payload for this", which the add path and
-            -- the price sources both rely on, and filling it with twenty thousand
-            -- priceless rows would quietly break both. Keeping them apart also makes
-            -- deleting the catalogue a DELETE of one table.
+            -- A local copy of the whole card catalogue, downloaded from the
+            -- pokemon-tcg-data repository and refreshed weekly. It is where card data
+            -- comes from. Deliberately its OWN table rather than rows in `cards`:
+            -- `cards` holds what you have looked at or own, with prices, and filling it
+            -- with twenty thousand priceless rows would quietly break the price sources.
+            -- Only the first collection's database is used, whichever one is open.
             --
             -- It carries no prices, and cannot: the source data has no price block in
             -- it at all. That is the point — this speeds up identifying a card, and
@@ -387,6 +386,10 @@ public sealed class Db(DataPaths paths)
                 "CREATE INDEX IF NOT EXISTS idx_collection_batch ON collection(import_batch)";
             index.ExecuteNonQuery();
         }
+
+        // The whole card as the data source publishes it, with its set folded in. This is
+        // what search, set checklists and adding read now that there's no card API.
+        AddColumn(conn, "catalogue", "payload", "TEXT");
 
         MigratePriceHistoryToSources(conn);
     }

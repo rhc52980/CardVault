@@ -587,7 +587,7 @@ export function ImportView({ onImported }: { onImported: () => void }) {
             <span className="text-bright">Purchase Date</span> — acquired, date added
           </li>
           <li>
-            <span className="text-bright">Card ID</span> — a pokemontcg.io id like <code>base1-4</code>.
+            <span className="text-bright">Card ID</span> — an id like <code>base1-4</code>.
             Include a name or number alongside it and the two are checked against each other,
             so an id that points at the wrong card gets flagged rather than imported.
           </li>

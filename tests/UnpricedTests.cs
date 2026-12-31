@@ -54,7 +54,9 @@ public sealed class UnpricedTests : IDisposable
         // is already on disk.
         _snapshots = new PriceSnapshotService(
             _db,
-            new PokemonTcgClient(new HttpClient(), settings, NullLogger<PokemonTcgClient>.Instance),
+            new CatalogueService(
+                _db, paths, settings, provider.GetRequiredService<IHttpClientFactory>(),
+                NullLogger<CatalogueService>.Instance),
             new CardCache(_db),
             [],
             settings,

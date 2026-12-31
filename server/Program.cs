@@ -65,7 +65,6 @@ builder.Services.AddSingleton<BackupService>();
 // Startup alone can't keep a promise of daily backups on a server that stays up.
 builder.Services.AddHostedService<BackupScheduler>();
 
-builder.Services.AddHttpClient<PokemonTcgClient>(c => c.Timeout = TimeSpan.FromSeconds(30));
 
 builder.Services.AddHttpClient<ImageCache>(c => c.Timeout = TimeSpan.FromSeconds(30));
 
@@ -136,6 +135,7 @@ builder.Services.AddSingleton<ExportService>();
 // The optional offline catalogue. Singleton because a download runs in the
 // background and its progress has to survive between polls.
 builder.Services.AddSingleton<CatalogueService>();
+builder.Services.AddHostedService<CardDataRefresher>();
 builder.Services.AddHttpClient<CustomItemService>(c => c.Timeout = TimeSpan.FromSeconds(30));
 
 // Serialize enums as names so the UI reads "Ambiguous" rather than 1.
@@ -155,15 +155,9 @@ app.Logger.LogInformation("CardVault {Version}{Built} starting", version,
 // update would otherwise be able to do damage.
 app.Services.GetRequiredService<BackupService>().RunStartupBackup();
 
-if (!app.Services.GetRequiredService<SettingsService>().GetApiKeyStatus().Configured)
-{
-    app.Logger.LogWarning(
-        "No pokemontcg.io API key configured — requests will be heavily rate limited. " +
-        "Add one on the Settings tab, or in server/appsettings.Local.json under PokemonTcg:ApiKey.");
-}
-
-// pokemontcg.io goes down and times out fairly often. When it does, say so plainly
-// instead of dumping a 500 — everything already in the vault keeps working.
+// Card data and prices come from other people's servers, which are sometimes down.
+// When that happens, say so plainly instead of dumping a 500 — everything already in
+// the vault keeps working.
 app.UseExceptionHandler(errorApp => errorApp.Run(async ctx =>
 {
     var error = ctx.Features.Get<IExceptionHandlerFeature>()?.Error;
@@ -177,7 +171,7 @@ app.UseExceptionHandler(errorApp => errorApp.Run(async ctx =>
     await ctx.Response.WriteAsJsonAsync(new
     {
         error = upstreamDown
-            ? "pokemontcg.io isn't responding right now. Your collection is unaffected — try again in a moment."
+            ? "A card data service isn't responding right now. Your collection is unaffected — try again in a moment."
             : "Something went wrong handling that request.",
     });
 }));
@@ -269,8 +263,10 @@ app.Use(async (ctx, next) =>
 
 // ---------------------------------------------------------------- card search
 
+const int PricedSetsPerSearch = 4;
+
 app.MapGet("/api/search", async (
-    PokemonTcgClient api,
+    TcgCsvFeed feed,
     CardCache cache,
     CollectionService collection,
     WantsService wants,
@@ -285,37 +281,41 @@ app.MapGet("/api/search", async (
     int pageSize = 24) =>
 {
     var intent = SearchQuery.Parse(q, set);
+    if (intent.Raw is not null)
+        return Results.BadRequest(new { error = "Field searches like rarity:… aren't available. Type a name or a card number." });
+    if (intent.IsEmpty) return Results.Ok(new { data = Array.Empty<object>(), totalCount = 0, page = 1 });
+    if (!catalogue.IsUsable)
+        return Results.Json(new { error = "The card list is still downloading. Try again in a minute." }, statusCode: 503);
 
-    // The offline catalogue answers first when it's switched on and can express the
-    // query. This is the whole point of it: pokemontcg.io averages ten seconds on the
-    // searches that succeed and fails most of the rest, and that lands exactly when
-    // you're stood there with a card in your hand.
-    if (catalogue.IsUsable && intent.CanRunLocally)
+    var size = Math.Clamp(pageSize is 0 ? 24 : pageSize, 1, 100);
+    var number = Math.Max(1, page);
+    var found = catalogue.Search(intent, size, (number - 1) * size);
+
+    var cards = new List<JsonElement>();
+    foreach (var match in found)
     {
-        var found = catalogue.Search(intent, Math.Clamp(pageSize is 0 ? 24 : pageSize, 1, 100));
-        var ownedLocal = collection.List()
-            .GroupBy(i => i.CardId)
-            .ToDictionary(g => g.Key, g => g.Sum(i => i.Quantity));
-        var wantedLocal = wants.WantedIds();
-
-        return Results.Ok(new
+        if (cache.GetPayload(match.Id) is { } cached)
         {
-            data = found.Select(c => SummarizeCatalogue(c, ownedLocal, wantedLocal)).ToList(),
-            totalCount = found.Count,
-            page = 1,
-            source = "catalogue",
-        });
+            using var doc = JsonDocument.Parse(cached);
+            cards.Add(doc.RootElement.Clone());
+        }
+        else if (catalogue.Payload(match.Id) is { } listed)
+        {
+            cards.Add(listed);
+        }
     }
 
-    var query = SearchQuery.Build(q, set);
-    if (query is null) return Results.Ok(new { data = Array.Empty<object>(), totalCount = 0, page = 1 });
-
-    var res = await api.SearchCardsAsync(query, Math.Max(1, page), Math.Clamp(pageSize is 0 ? 24 : pageSize, 1, 100), ct);
-    if (!res.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
-        return Results.Ok(new { data = Array.Empty<object>(), totalCount = 0, page = 1 });
-
-    var cards = data.EnumerateArray().Select(c => c.Clone()).ToList();
-    cache.UpsertMany(cards);
+    // Current prices for the newest few sets in the results. Each set costs two
+    // requests the first time, so a name that spans dozens of them stays quick by
+    // leaving the older ones unpriced until the card is opened.
+    var pricedSets = found.Select(c => c.SetId).Distinct().Take(PricedSetsPerSearch).ToHashSet();
+    for (var i = 0; i < cards.Count; i++)
+    {
+        if (!Pricing.IsStale(cards[i]) || !pricedSets.Contains(SetIdOf(cards[i]))) continue;
+        if (await feed.ApplyAsync(cards[i], ct) is not { } current) continue;
+        cache.Upsert(current);
+        cards[i] = current;
+    }
 
     // So the UI can badge results you already own or are hunting for.
     var owned = collection.List()
@@ -323,32 +323,43 @@ app.MapGet("/api/search", async (
         .ToDictionary(g => g.Key, g => g.Sum(i => i.Quantity));
     var wanted = wants.WantedIds();
 
-    var results = cards.Select(c => Summarize(c, owned, wanted)).ToList();
-
     return Results.Ok(new
     {
-        data = results,
-        totalCount = res.TryGetProperty("totalCount", out var tc) ? tc.GetInt32() : results.Count,
-        page = res.TryGetProperty("page", out var p) ? p.GetInt32() : 1,
+        data = cards.Select(c => Summarize(c, owned, wanted)).ToList(),
+        totalCount = catalogue.CountMatches(intent),
+        page = number,
     });
 });
 
-app.MapGet("/api/cards/{id}", async (string id, PokemonTcgClient api, CardCache cache, CancellationToken ct) =>
+app.MapGet("/api/cards/{id}", async (
+    string id, CatalogueService catalogue, CardCache cache, TcgCsvFeed feed, CancellationToken ct) =>
 {
-    var payload = cache.GetPayload(id);
-    if (payload is null)
+    JsonElement card;
+    if (cache.GetPayload(id) is { } payload)
     {
-        // A custom item only ever exists locally, so there's nothing upstream to ask
-        // for — going to the API would just burn four retries on a guaranteed miss.
-        if (CustomItemService.IsCustomId(id)) return Results.NotFound();
+        // A custom item only ever exists here, and has nothing to reprice.
+        if (CustomItemService.IsCustomId(id)) return Results.Content(payload, "application/json");
 
-        var fetched = await api.GetCardAsync(id, ct);
-        if (fetched is null) return Results.NotFound();
-        cache.Upsert(fetched.Value);
-        payload = fetched.Value.GetRawText();
+        using var doc = JsonDocument.Parse(payload);
+        card = doc.RootElement.Clone();
+    }
+    else if (catalogue.Payload(id) is { } listed)
+    {
+        card = listed;
+        cache.Upsert(card);
+    }
+    else
+    {
+        return Results.NotFound();
     }
 
-    return Results.Content(payload, "application/json");
+    if (Pricing.IsStale(card) && await feed.ApplyAsync(card, ct) is { } current)
+    {
+        cache.Upsert(current);
+        card = current;
+    }
+
+    return Results.Content(card.GetRawText(), "application/json");
 });
 
 // ------------------------------------------------------- sets & set completion
@@ -367,8 +378,7 @@ app.MapGet("/api/cards/{id}/history", (
     return Results.Ok(new CardHistory(id, series, owned));
 });
 
-app.MapGet("/api/sets", async (SetsService sets, CancellationToken ct)
-    => Results.Ok(await sets.ListAsync(ct)));
+app.MapGet("/api/sets", (SetsService sets) => Results.Ok(sets.List()));
 
 app.MapGet("/api/sets/{setId}/cards", async (string setId, SetsService sets, CancellationToken ct) =>
 {
@@ -387,7 +397,6 @@ app.MapPost("/api/collection", async (
     CollectionService collection,
     CatalogueService catalogue,
     CardCache cache,
-    PokemonTcgClient api,
     PriceSnapshotService snapshots,
     CancellationToken ct) =>
 {
@@ -396,27 +405,9 @@ app.MapPost("/api/collection", async (
     // The card must exist locally before we can join against it for prices.
     if (!cache.Has(req.CardId))
     {
-        // The offline catalogue first when it's available. Adding a card is the one
-        // moment that has to be instant and cannot be allowed to fail on a 502, so
-        // this deliberately does not call the API even to "enrich" the record — the
-        // daily refresh already re-fetches every owned card and will fill in the real
-        // printings and prices on its next run.
-        var seeded = catalogue.IsUsable ? catalogue.BuildPayload(req.CardId) : null;
-        if (seeded is not null)
-        {
-            cache.Upsert(seeded.Value);
-
-            // Then go and get the real thing, without making anyone wait for it. The
-            // card is already in the collection; this fills in its price and its true
-            // printings a few seconds later, and costs nothing if it fails.
-            snapshots.QueueEnrich(req.CardId);
-        }
-        else
-        {
-            var fetched = await api.GetCardAsync(req.CardId, ct);
-            if (fetched is null) return Results.NotFound(new { error = $"Unknown card '{req.CardId}'" });
-            cache.Upsert(fetched.Value);
-        }
+        if (catalogue.Payload(req.CardId) is not { } listed)
+            return Results.NotFound(new { error = $"Unknown card '{req.CardId}'" });
+        cache.Upsert(listed);
     }
 
     var id = collection.Add(req);
@@ -746,16 +737,16 @@ app.MapPost("/api/auth/sessions/revoke-others", (HttpContext ctx, AuthService au
 app.MapGet("/api/wants", (WantsService wants) => Results.Ok(wants.List()));
 
 app.MapPost("/api/wants", async (
-    AddWantRequest req, WantsService wants, CardCache cache, PokemonTcgClient api,
+    AddWantRequest req, WantsService wants, CardCache cache, CatalogueService catalogue,
     PriceSnapshotService snapshots, CancellationToken ct) =>
 {
     if (string.IsNullOrWhiteSpace(req.CardId)) return Results.BadRequest(new { error = "cardId is required" });
 
     if (!cache.Has(req.CardId))
     {
-        var fetched = await api.GetCardAsync(req.CardId, ct);
-        if (fetched is null) return Results.NotFound(new { error = $"Unknown card '{req.CardId}'" });
-        cache.Upsert(fetched.Value);
+        if (catalogue.Payload(req.CardId) is not { } listed)
+            return Results.NotFound(new { error = $"Unknown card '{req.CardId}'" });
+        cache.Upsert(listed);
     }
 
     var id = wants.Add(req);
@@ -828,7 +819,6 @@ app.MapGet("/api/settings", async (
     return Results.Ok(new
     {
         vaultName = settings.VaultName,
-        apiKey = settings.GetApiKeyStatus(),
         ebay = settings.GetEbayStatus(),
         scrydex = settings.GetScrydexStatus(),
         dataDirectory = paths.Root,
@@ -872,41 +862,6 @@ app.MapPut("/api/settings/vault-name", (VaultNameRequest req, SettingsService se
     return Results.Ok(new { vaultName = settings.VaultName });
 });
 
-app.MapPut("/api/settings/api-key", async (
-    ApiKeyRequest req, SettingsService settings, PokemonTcgClient api, CancellationToken ct) =>
-{
-    var key = req.ApiKey?.Trim();
-    if (string.IsNullOrWhiteSpace(key)) return Results.BadRequest(new { error = "Enter a key first." });
-
-    // The key is saved regardless: pokemontcg.io has no way to tell us whether a key
-    // is genuine, so refusing to save on a failed probe would only ever be wrong for
-    // the wrong reason. All we can report is whether the service answered.
-    settings.SetApiKey(key);
-
-    bool reachable;
-    try
-    {
-        reachable = await api.TestConnectionAsync(key, ct);
-    }
-    catch
-    {
-        reachable = false;
-    }
-
-    return Results.Ok(new
-    {
-        saved = true,
-        reachable,
-        apiKey = settings.GetApiKeyStatus(),
-    });
-});
-
-app.MapDelete("/api/settings/api-key", (SettingsService settings) =>
-{
-    settings.ClearApiKey();
-    return Results.Ok(new { apiKey = settings.GetApiKeyStatus() });
-});
-
 app.MapPut("/api/settings/ebay", async (
     EbayCredentialsRequest req, SettingsService settings, EbayClient ebay, CancellationToken ct) =>
 {
@@ -916,12 +871,12 @@ app.MapPut("/api/settings/ebay", async (
     if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(secret))
         return Results.BadRequest(new { error = "Both the App ID and the Cert ID are required." });
 
-    // Saved before testing, same as the pokemontcg key: the check needs the stored
+    // Saved before testing, because the check needs the stored
     // pair to run at all, and a working credential you typed correctly shouldn't be
     // thrown away because eBay happened to be unreachable.
     settings.SetEbayCredentials(id, secret);
 
-    // Unlike pokemontcg.io, eBay does tell us: bad credentials can't mint a token,
+    // Bad credentials can't mint a token,
     // so this is a real yes or no rather than "the service answered".
     var reachable = await ebay.TestConnectionAsync(ct);
 
@@ -1006,18 +961,6 @@ app.MapPost("/api/catalogue/download", (CatalogueDownloadRequest? req, Catalogue
 app.MapPost("/api/catalogue/cancel", (CatalogueService catalogue) =>
 {
     catalogue.Cancel();
-    return Results.Ok(catalogue.Status());
-});
-
-app.MapPut("/api/catalogue/enabled", (ToggleRequest req, CatalogueService catalogue) =>
-{
-    catalogue.SetEnabled(req.Enabled);
-    return Results.Ok(catalogue.Status());
-});
-
-app.MapDelete("/api/catalogue", (CatalogueService catalogue) =>
-{
-    catalogue.Delete();
     return Results.Ok(catalogue.Status());
 });
 
@@ -1236,41 +1179,11 @@ static void IssueSessionCookie(HttpContext ctx, AuthService auth)
 
 static string ClientKey(HttpContext ctx) => ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
 
-/// <summary>
-/// The same shape as <see cref="Summarize"/>, for a card that came from the offline
-/// catalogue instead of the API.
-///
-/// Prices are null and that is deliberate — the catalogue has none to give, and
-/// inventing one from a stale figure would be worse than showing nothing. Printings
-/// are a guess from rarity and era for the same reason; the daily refresh replaces
-/// them with the real list once the card is owned.
-/// </summary>
-static object SummarizeCatalogue(
-    CatalogueCard card, IReadOnlyDictionary<string, int> owned, IReadOnlySet<string> wanted) => new
-{
-    id = card.Id,
-    name = card.Name,
-    number = card.Number,
-    rarity = card.Rarity,
-    supertype = card.Supertype,
-    hp = (string?)null,
-    artist = card.Artist,
-    types = card.Types,
-    subtypes = Array.Empty<string>(),
-    setId = card.SetId,
-    setName = card.SetName,
-    setSeries = card.SetSeries,
-    releaseDate = card.ReleaseDate,
-    imageSmall = card.HasImage ? $"/img/{card.Id}/small" : null,
-    imageLarge = (string?)null,
-    marketPrice = (double?)null,
-    lowPrice = (double?)null,
-    highPrice = (double?)null,
-    variants = Pricing.LikelyVariants(card.Rarity, card.ReleaseDate),
-    pricesUpdatedAt = (string?)null,
-    ownedQuantity = owned.TryGetValue(card.Id, out var n) ? n : 0,
-    isWanted = wanted.Contains(card.Id),
-};
+static string? SetIdOf(JsonElement card)
+    => card.TryGetProperty("set", out var set) && set.ValueKind == JsonValueKind.Object
+       && set.TryGetProperty("id", out var id)
+        ? id.GetString()
+        : null;
 
 static object Summarize(JsonElement card, IReadOnlyDictionary<string, int> owned, IReadOnlySet<string> wanted)
 {
@@ -1299,7 +1212,10 @@ static object Summarize(JsonElement card, IReadOnlyDictionary<string, int> owned
         marketPrice = price.Market,
         lowPrice = price.Low,
         highPrice = price.High,
-        variants = Pricing.AvailableVariants(card),
+        // A card with no price yet still needs its printings offered.
+        variants = Pricing.AvailableVariants(card) is { Count: > 0 } printed
+            ? printed
+            : Pricing.LikelyVariants(Text(card, "rarity"), Text(set, "releaseDate")),
         pricesUpdatedAt = Pricing.TcgUpdatedAt(card),
         ownedQuantity = owned.TryGetValue(id, out var n) ? n : 0,
         isWanted = wanted.Contains(id),

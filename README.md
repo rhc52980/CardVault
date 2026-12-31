@@ -1,9 +1,10 @@
 # CardVault
 
 A self-hosted app for browsing, valuing and tracking a Pokémon TCG collection.
-Card artwork, set details and attack stats come from
-[pokemontcg.io](https://pokemontcg.io); TCGplayer market prices come from
-[TCGCSV](https://tcgcsv.com).
+Card details and attack stats come from the
+[pokemon-tcg-data](https://github.com/PokemonTCG/pokemon-tcg-data) repository;
+TCGplayer market prices come from [TCGCSV](https://tcgcsv.com). No account or API key
+is needed.
 
 [![Latest release](https://img.shields.io/github/v/release/rhc52980/CardVault)](https://github.com/rhc52980/CardVault/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/rhc52980/CardVault/total)](https://github.com/rhc52980/CardVault/releases)
@@ -19,9 +20,9 @@ Card artwork, set details and attack stats come from
 
 ## What it does
 
-- **Search the full catalogue** by name, or with the API's query syntax
-  (`set.id:base1 rarity:"Rare Holo"`), and add cards with printing, condition,
-  grade, quantity and what you paid.
+- **Search the full catalogue** by name or by the number on the card, and add cards
+  with printing, condition, grade, quantity and what you paid. The catalogue is kept
+  on your own machine, so searching is instant.
 - **Values your collection** against TCGplayer market prices, including
   unrealised gain against purchase price.
 - **Optional password protection**, for when the network isn't fully trusted.
@@ -44,9 +45,9 @@ Card artwork, set details and attack stats come from
   — or removed outright — without touching your sales or price history.
 - **Charts each card's price over time**, built from history the app records
   itself.
-- **Records its own price history.** The API only ever reports today's price, so
+- **Records its own price history.** The price feed reports today's price, so
   the app snapshots prices daily into SQLite. After a few days the value trend
-  chart fills in — that's data the API cannot give you retroactively.
+  chart fills in — that's history you build up yourself.
 - **Caches everything locally.** Card metadata goes in SQLite and artwork on disk
   on first fetch, so the collection loads instantly and works offline.
 
@@ -145,7 +146,7 @@ actually do — build towards a list over weeks. Legality comes from the card it
 rather than being hard-coded, so rotation looks after itself.
 
 Two details worth knowing: Basic Energy has no copy limit, so twenty Fire Energy is
-fine where twenty Pikachu is not; and a card the API says nothing about has rotated,
+fine where twenty Pikachu is not; and a card with nothing listed has rotated,
 which counts as not legal rather than as permission. Two decks may both count on the
 same copy — you build one at a time and move cards between them.
 
@@ -315,10 +316,8 @@ the next daily cycle — otherwise a card added in the morning would show an emp
 chart all day. Until there are two days the chart shows today's figure and says
 when the line will start.
 
-**History only goes back as far as you do.** pokemontcg.io publishes today's
-price and nothing else, so these charts begin the day a card enters your
-collection and get more useful the longer the app runs. There's no way to
-backfill.
+**History only goes back as far as you do.** These charts begin the day a card enters
+your collection and get more useful the longer the app runs.
 
 The chart's four series colours are darker steps of the app's palette, validated
 for lightness, chroma, colourblind separation and contrast against the chart
@@ -329,8 +328,7 @@ shows the first four and says so.
 
 TCGplayer prices are read from [TCGCSV](https://tcgcsv.com), a free daily mirror
 run by a third party. Each card is matched by set, collector number and name. A
-card that can't be matched keeps the price pokemontcg.io last gave it, with that
-price's own date.
+card that can't be matched keeps the last price it had, with that price's own date.
 
 The line under the totals says how old your prices are, and warns when nothing
 has updated for more than a week. To stop CardVault contacting TCGCSV, set
@@ -344,8 +342,7 @@ needs no sign-in.
 ## Refreshing prices
 
 Prices refresh automatically once a day. **Refresh prices**, on the dashboard and in
-**Settings**, asks for a fresh sweep right now. A couple of thousand cards takes a minute or two;
-pokemontcg.io is only asked about cards that haven't been fetched from it yet.
+**Settings**, asks for a fresh sweep right now. A couple of thousand cards takes a minute or two.
 
 When some of those cards already have a price, a second button appears: **Fill in N
 missing**, naming the count. It asks only about the cards with no recorded price for
@@ -353,7 +350,7 @@ your chosen source — after an import that's the handful that arrived without o
 and it's usually done in seconds rather than minutes. It only shows up when there's a
 gap to fill, and disappears again once there isn't.
 
-Some cards may never get a price no matter how often you ask — the API simply has
+Some cards may never get a price no matter how often you ask — there simply is
 none for them — and the count can settle above zero rather than reaching it. That's
 the source telling you it has nothing, not the app failing to ask.
 
@@ -451,11 +448,10 @@ is a name, which matters when you're working through a physical stack:
 | `4` | collector number |
 | `4/102` | number 4, and the **102** narrows it to sets with that printed total |
 | `charizard 4` | name and number together |
-| `rarity:"Rare Holo" types:Fire` | passed through as a raw API query |
 
 `4/102` is the useful one — type it exactly as printed on the card and you go
 from 20,000-odd cards to about two, because the denominator is the set's printed
-total and the API can filter on it directly.
+total.
 
 A name that ends in a digit (`Porygon2`) is still treated as a name, and
 `Charizard V` isn't split apart. The rules are pinned down in `tests/`.
@@ -498,11 +494,8 @@ market prices. Adding a card from here updates the progress bar immediately.
 
 ![Base set checklist: three owned cards in colour, the rest greyed out](docs/screenshots/set-completion.png)
 
-Set metadata is mirrored into SQLite, so the browser still works when the API is
-down. Card details for a set are fetched once and then served from the local
-cache — which means prices for cards you *don't* own are from whenever the set
-was first opened. Prices for cards you do own stay current via the daily
-snapshot.
+Sets and checklists come from the card list on your machine, so the browser works with
+no connection; a set's prices fill in the first time you open it.
 
 ## CSV import
 
@@ -526,7 +519,7 @@ optional:
 | Language | lang, locale — defaults to English |
 | Purchase Price | paid, cost, buy price |
 | Purchase Date | acquired, date added |
-| Card ID | a pokemontcg.io id such as `base1-4` |
+| Card ID | a card ID such as `base1-4` |
 | Location | storage, binder, box, where, stored, placement |
 | Notes | note, comment |
 
@@ -544,7 +537,7 @@ a set size.
 **A card at a different number is never the answer.** Every other field here degrades
 politely: a name matching nothing is ignored rather than allowed to empty the list,
 which is right for fields that get misread. The number is the exception, and has to be.
-Without that, a precise lookup failing — pokemontcg.io returns 500 often — lets the
+Without that, a precise lookup finding nothing would let the
 search fall through to the card's name alone and match the same Pokémon from a
 different set, importing it confidently at the wrong number.
 
@@ -580,20 +573,17 @@ collection until you press the button**:
   or number disagrees with. Both readings are shown beside the artwork and the row
   can't be added without a decision
 - **Not found** — nothing in the catalogue matched
-- **Lookup failed** — the API was unreachable for that row; re-run to retry it
+- **Lookup failed** — the card list hadn't finished downloading; re-run to retry it
 - **Incomplete** — the row had nothing to search on
 
-"Check this one" exists because a card doesn't carry its pokemontcg.io id anywhere
+"Check this one" exists because a card doesn't carry its card ID anywhere
 on it. Anything filling in a `Card ID` column is inferring it from the set symbol,
 and an inferred id that's wrong is still valid — it resolves to exactly one real
 card and would otherwise look every bit as matched as a correct one. Including a
 name or number beside the id is what makes that catchable.
 
-Resolution runs as a background job with a progress bar. Rows resolve instantly from
-the [offline catalogue](#searching) and from cards you already hold; only what
-neither knows about is looked up over the network, one row at a time. With the
-catalogue downloaded, a file of cards you've never added before still resolves in
-seconds.
+Resolution runs as a background job with a progress bar, entirely against the card
+list on your own machine, so even a large file resolves in seconds.
 
 The review list stays put after you add cards, with the successful rows ticked off,
 so you can work through whatever needed attention and add those too. Anything still
@@ -643,35 +633,16 @@ stops being offered, since there's nothing to review or undo.
 
 ## Setup
 
-Get a free key from [dev.pokemontcg.io](https://dev.pokemontcg.io) and paste it
-into the **Settings** tab. It's stored in your local database, takes effect
-immediately, and is only ever displayed back partly masked. The app runs without
-a key but is heavily rate limited.
-
-If you'd rather not use the UI, `server/appsettings.Local.json` (gitignored) and
-the `POKEMONTCG_API_KEY` environment variable both still work:
-
-```json
-{
-  "PokemonTcg": {
-    "ApiKey": "your-key-from-dev.pokemontcg.io"
-  }
-}
-```
-
-A key saved through the UI takes precedence over both.
+**The card list** downloads itself the first time CardVault starts (about a minute)
+and updates weekly. **Settings → Card list** shows when, and can also download every
+card's picture (about 450 MB). Pictures of cards you own or want are saved
+automatically either way.
 
 **Name your vault** in the same tab, if you like. Whatever you type replaces
 "CardVault" in the header and the browser tab, which matters mainly when you run
 more than one of these — the tab strip is where you tell them apart. Clearing the
 box puts the default back. It's a label and nothing more: the cards, the data
 directory and everything on disk are unaffected.
-
-> **The API can't verify keys.** A correct key, a mistyped key and no key at all
-> all get an identical 200 response with no rate-limit headers to compare, so
-> nothing can tell you a key is genuine — an invalid one is silently treated as
-> unauthenticated. Saving only confirms the service answered. If searches feel
-> slow or rate-limited, re-check what you pasted.
 
 ## Your data and backups
 
@@ -864,10 +835,9 @@ ASPNETCORE_URLS=http://127.0.0.1:5188 dotnet run
 - The server binds to `0.0.0.0:5188` so other devices on your network can reach
   it. Set a password (above) if that network isn't fully trusted, and read
   **Reaching it from outside your house** before exposing it any further.
-- pokemontcg.io returns intermittent 500/502 errors even on valid requests. The
-  client retries transient failures automatically, and upstream outages surface
-  as a clear message rather than breaking the page — your saved collection is
-  served entirely from local data and is unaffected.
+- CardVault contacts GitHub for the card list (weekly), TCGCSV for prices (daily)
+  and the card image hosts for pictures it doesn't have yet. If any is unreachable,
+  your saved collection is served from local data and is unaffected.
 
 ## Adding it to a phone
 
@@ -895,8 +865,9 @@ Two decisions the script makes deliberately:
 
 [MIT](LICENSE) — use it, change it, redistribute it, no obligations.
 
-Card data, artwork and prices come from [pokemontcg.io](https://pokemontcg.io)
-and are subject to their terms; Pokémon and all associated names are trademarks
+Card data comes from [pokemon-tcg-data](https://github.com/PokemonTCG/pokemon-tcg-data),
+artwork from the image addresses it lists, and prices from [TCGCSV](https://tcgcsv.com);
+each is subject to its own terms. Pokémon and all associated names are trademarks
 of Nintendo, Creatures Inc. and GAME FREAK Inc. This project isn't affiliated
 with or endorsed by any of them.
 

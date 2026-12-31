@@ -26,7 +26,7 @@ public sealed record ScrydexCard(
     string Currency);
 
 /// <summary>
-/// Scrydex, used for the cards pokemontcg.io doesn't have — Japanese printings
+/// Scrydex, used for the cards the free catalogue doesn't have — Japanese printings
 /// above all.
 ///
 /// The free catalogue is English-only, so a Japanese card could previously only be

@@ -203,7 +203,6 @@ public sealed record SetCard(
 
 public sealed record ValuePoint(string Date, double Value);
 
-public sealed record ApiKeyRequest(string? ApiKey);
 
 /// <summary>What to call this collection. Empty or null restores the default.</summary>
 public sealed record VaultNameRequest(string? Name);
@@ -247,7 +246,6 @@ public sealed record CatalogueProgress(
     string? Error);
 
 public sealed record CatalogueStatus(
-    bool Enabled,
     int Cards,
     int Images,
     long ImageBytes,

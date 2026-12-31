@@ -25,7 +25,7 @@ Header matching is case-insensitive and treats `_` and `-` as spaces, so `card_i
 
 | Column | Also accepted as | Value | Default |
 | --- | --- | --- | --- |
-| `Card ID` | `ID`, `pokemontcg id`, `api id` | A pokemontcg.io id, `base1-4` | — |
+| `Card ID` | `ID`, `pokemontcg id`, `api id` | A card ID, `base1-4` | — |
 | `Name` | `Card Name`, `Card`, `Product Name`, `Title` | The name as printed | — |
 | `Set` | `Set Name`, `Edition`, `Expansion` | `Base`, `151` | — |
 | `Set Code` | `PTCGO Code`, `Set Abbreviation`, `Abbr` | `BS`, `SVI` | — |
@@ -81,7 +81,7 @@ like `SV49/SV94` is accepted but yields no set narrowing, so pair those with a n
 
 ## If a Card ID is generated rather than read
 
-A Pokémon card does not carry its pokemontcg.io id anywhere on it. The printed
+A Pokémon card does not carry its card ID anywhere on it. The printed
 identifiers are a name, a collector number and a set symbol — so anything filling in a
 `Card ID` column is *inferring* it, and an inferred id that is wrong is still
 perfectly valid. It resolves to exactly one real card and would otherwise arrive
@@ -108,7 +108,7 @@ instead. An empty cell is better than a guessed one.
 > - **Number** — the collector number *as printed, with its denominator*: `4/102`,
 >   `045/094`, `SWSH039`. Never strip it to just the numerator.
 > - **Set** — the set name if you can identify the symbol; leave empty if unsure.
-> - **Card ID** — your best guess at the pokemontcg.io id (`base1-4`). This is **not
+> - **Card ID** — your best guess at the card ID (`base1-4`). This is **not
 >   printed on the card**, so you are inferring it. Leave it empty rather than guess
 >   when you are not confident.
 > - **Quantity** — `1` unless told otherwise.
