@@ -138,6 +138,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
+          # Both matrix jobs get here together, and only one can create the release.
+          # The other one's "already exists" is fine as long as it can then see it.
           gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" --title "CardVault ${{ steps.ver.outputs.version }}" --generate-notes
+            gh release create "$TAG" --title "CardVault ${{ steps.ver.outputs.version }}" --generate-notes || \
+            gh release view "$TAG" >/dev/null
           gh release upload "$TAG" "${{ steps.pack.outputs.asset }}" --clobber

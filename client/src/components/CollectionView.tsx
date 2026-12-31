@@ -343,7 +343,7 @@ export function CollectionView({
   // reachable even after you've sold the last card in your vault.
   const header = (
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div className="flex rounded-lg border border-edge bg-surface p-1 text-sm">
+      <div className="grid w-full grid-cols-3 rounded-lg border border-edge bg-surface p-1 text-sm sm:flex sm:w-auto">
         {(
           [
             ['owned', 'Owned'],
@@ -357,7 +357,7 @@ export function CollectionView({
           <button
             key={key}
             onClick={() => setPane(key)}
-            className={`rounded-md px-4 py-1.5 transition ${
+            className={`min-h-11 rounded-md px-2 py-1.5 transition sm:min-h-0 sm:px-4 ${
               pane === key ? 'bg-arc text-white' : 'text-mute hover:text-bright'
             }`}
           >
@@ -366,7 +366,7 @@ export function CollectionView({
         ))}
       </div>
 
-      <div className="flex items-center gap-2 text-sm">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
         <span className="text-xs text-mute">Export</span>
         <a
           href="/api/export/collection.csv"
