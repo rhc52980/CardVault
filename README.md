@@ -95,7 +95,9 @@ arrives. Each collection has its own link.
 Two kinds of news, each with its own switch:
 
 - **A wanted card comes down to your target price.** Sent once. It is sent again
-  only if the price goes back above your target and then drops to it again.
+  only if the price goes back above your target and then drops to it again. A card
+  you already own in that printing is left out, even if it is still on Wanted, so
+  wanting a second copy doesn't alert.
 - **A card you own moves a lot:** at least 25% over 30 days, and enough to change
   what your copies are worth by at least $2 (you can change the amount). This is
   deliberately separate from the Movers page thresholds, which are low so the page
@@ -523,6 +525,14 @@ in full colour with a tick; everything missing is greyed out, so gaps are
 obvious at a glance. A **show only what I'm missing** toggle turns it into a
 want list, and the header totals what finishing the set would cost at current
 market prices. Adding a card from here updates the progress bar immediately.
+
+**Add missing to Wanted** puts every card you're missing on the want list in one
+go. It can leave out secret rares, and can give each card a target price a chosen
+percentage below today's, on cards worth at least an amount you set, so
+[price alerts](#price-alerts) can tell you when to buy. Cards you own or already
+want are left exactly as they are, and **Undo** takes the added ones off again
+while you're still on the page. Adding a card to your collection doesn't take it
+off Wanted; use **Got it** on the Wanted list for that.
 
 ![Base set checklist: three owned cards in colour, the rest greyed out](docs/screenshots/set-completion.png)
 
