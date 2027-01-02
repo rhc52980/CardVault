@@ -85,6 +85,31 @@ slabs and non-English printings left out, because they have no market price to m
 A card needs two readings before it can have moved at all, and prices are recorded once
 a day, so this stays quiet on a new install until some history has built up.
 
+## Price alerts
+
+**Settings → Price alerts** sends a message to a Discord webhook or an
+[ntfy](https://ntfy.sh) topic after the daily price update, when there is something
+new. It is off until you paste a link and save it, and **Send test** checks it
+arrives. Each collection has its own link.
+
+Two kinds of news, each with its own switch:
+
+- **A wanted card comes down to your target price.** Sent once. It is sent again
+  only if the price goes back above your target and then drops to it again.
+- **A card you own moves a lot:** at least 25% over 30 days, and enough to change
+  what your copies are worth by at least $2 (you can change the amount). This is
+  deliberately separate from the Movers page thresholds, which are low so the page
+  isn't empty. The same move isn't sent twice; it can be news again only after it
+  has gone away and a week has passed.
+
+One message covers everything new, listing up to eight cards of each kind. If it
+can't be delivered, the reason is shown in Settings and it is tried again after the
+next price update. The link is treated like a password: it is never shown again or
+written to the log. It is stored in your database, so it is in your backups too.
+
+An ntfy.sh topic with no password can be read by anyone who guesses its name, so
+pick a long, random one.
+
 ## More than one collection
 
 If more than one person keeps cards here, **Settings → Collections** adds another.
@@ -845,6 +870,8 @@ ASPNETCORE_URLS=http://127.0.0.1:5188 dotnet run
 - CardVault contacts GitHub for the card list (weekly), TCGCSV for prices (daily)
   and the card image hosts for pictures it doesn't have yet. If any is unreachable,
   your saved collection is served from local data and is unaffected.
+- If you set up price alerts, card names and prices are sent to the Discord webhook
+  or ntfy topic you gave it. Nothing is sent otherwise.
 
 ## Adding it to a phone
 

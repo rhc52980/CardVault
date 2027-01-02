@@ -287,6 +287,20 @@ public sealed class PriceSnapshotService(
                 Detail = captured < processed ? $"{captured} of {processed} refreshed" : null,
                 FinishedAt = DateTime.UtcNow.ToString("o"),
             };
+
+            // After the progress is cleared, so a slow destination doesn't leave the
+            // refresh looking unfinished.
+            if (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    await services.GetRequiredService<AlertService>().RunAsync(ct);
+                }
+                catch (Exception e)
+                {
+                    log.LogWarning(e, "Could not send price alerts");
+                }
+            }
         }
     }
 

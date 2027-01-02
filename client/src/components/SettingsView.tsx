@@ -16,6 +16,7 @@ import {
   saveAppearance,
   type Appearance,
 } from '../lib/appearance'
+import { AlertsCard } from './AlertsCard'
 import { ConfirmButton } from './ConfirmButton'
 import { PriceRefreshButton } from './PriceRefreshButton'
 
@@ -64,6 +65,7 @@ export function SettingsView({
       <CollectionsCard />
       <AppearanceCard />
       <PriceSourcesCard />
+      <AlertsCard />
       <SecurityCard onAuthChanged={onAuthChanged} />
       <EbayCard settings={settings} onChanged={load} />
       <ScrydexCard settings={settings} onChanged={load} />
