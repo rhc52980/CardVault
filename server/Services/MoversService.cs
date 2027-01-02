@@ -56,9 +56,11 @@ public sealed class MoversService(Db db, SettingsService settings, IEnumerable<P
     /// and the decision they inform — sell before it slides further — is the mirror of
     /// the one a rise informs.
     /// </summary>
-    public List<Mover> Find()
+    public List<Mover> Find() => Find(Settings);
+
+    /// <summary>The same rules at a threshold of the caller's choosing.</summary>
+    public List<Mover> Find(MoverSettings s)
     {
-        var s = Settings;
         var since = DateTime.UtcNow.AddDays(-s.Days).ToString("yyyy-MM-dd");
         var currency = sources.FirstOrDefault(p => p.Id == settings.PreferredPriceSource)?.Currency ?? "USD";
 

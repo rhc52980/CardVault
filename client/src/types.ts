@@ -633,3 +633,13 @@ export interface FullCard extends Record<string, unknown> {
   }
   cardmarket?: { url?: string; updatedAt?: string; prices?: Record<string, number> }
 }
+
+export interface AlertStatus {
+  configured: boolean
+  destination?: string | null
+  wants: boolean
+  moves: boolean
+  minAmount: number
+  lastSentAt?: string | null
+  lastError?: string | null
+}

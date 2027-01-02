@@ -2,6 +2,7 @@ import type {
   AddEntryRequest,
   AddWantRequest,
   ApiKeyStatus,
+  AlertStatus,
   AppSettings,
   AuthStatus,
   BackupInfo,
@@ -468,6 +469,26 @@ export const api = {
 
   settings() {
     return fetch('/api/settings').then(json<AppSettings>)
+  },
+
+  alerts() {
+    return fetch('/api/settings/alerts').then(json<AlertStatus>)
+  },
+
+  saveAlerts(settings: { url: string | null; wants: boolean; moves: boolean; minAmount: number }) {
+    return fetch('/api/settings/alerts', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings),
+    }).then(json<AlertStatus>)
+  },
+
+  removeAlerts() {
+    return fetch('/api/settings/alerts', { method: 'DELETE' }).then(json<AlertStatus>)
+  },
+
+  testAlerts() {
+    return fetch('/api/settings/alerts/test', { method: 'POST' }).then(json<AlertStatus>)
   },
 
   saveEbayCredentials(clientId: string, clientSecret: string) {

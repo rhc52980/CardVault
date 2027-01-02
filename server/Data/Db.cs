@@ -164,6 +164,16 @@ public sealed class Db(DataPaths paths)
                 UNIQUE(card_id, variant)
             );
 
+            -- What price alerts have already been sent, so the same news isn't sent
+            -- again. kind is 'want', 'up' or 'down'.
+            CREATE TABLE IF NOT EXISTS alerts_sent (
+                kind    TEXT NOT NULL,
+                card_id TEXT NOT NULL,
+                variant TEXT NOT NULL,
+                sent_at TEXT NOT NULL,
+                PRIMARY KEY (kind, card_id, variant)
+            );
+
             -- Cards you've sold or otherwise parted with.
             --
             -- Card details are copied in rather than joined: a sold custom item's

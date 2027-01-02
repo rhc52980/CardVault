@@ -124,6 +124,13 @@ builder.Services.AddSingleton<VaultRegistry>();
 builder.Services.AddSingleton<MoversService>();
 builder.Services.AddSingleton<AuthService>();
 builder.Services.AddHttpClient();
+
+// Price alerts. The default client logging writes whole addresses, and a webhook
+// address is itself the secret, so this client logs nothing.
+builder.Services.AddSingleton<AlertService>();
+builder.Services.AddHttpClient(AlertService.HttpClientName, c => c.Timeout = TimeSpan.FromSeconds(15))
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
+    .RemoveAllLoggers();
 builder.Services.AddSingleton(sp => new UpdateChecker(
     sp.GetRequiredService<IHttpClientFactory>(),
     sp.GetRequiredService<SettingsService>(),
@@ -844,6 +851,22 @@ app.MapPut("/api/settings/vault-name", (VaultNameRequest req, SettingsService se
     settings.VaultName = req.Name ?? "";
     return Results.Ok(new { vaultName = settings.VaultName });
 });
+
+app.MapGet("/api/settings/alerts", (AlertService alerts) => Results.Ok(alerts.Status()));
+
+app.MapPut("/api/settings/alerts", (AlertSettingsRequest req, AlertService alerts)
+    => alerts.Save(req) is { } error ? Results.BadRequest(new { error }) : Results.Ok(alerts.Status()));
+
+app.MapDelete("/api/settings/alerts", (AlertService alerts) =>
+{
+    alerts.Remove();
+    return Results.Ok(alerts.Status());
+});
+
+app.MapPost("/api/settings/alerts/test", async (AlertService alerts, CancellationToken ct)
+    => await alerts.SendTestAsync(ct) is { } error
+        ? Results.Json(new { error }, statusCode: StatusCodes.Status502BadGateway)
+        : Results.Ok(alerts.Status()));
 
 app.MapPut("/api/settings/ebay", async (
     EbayCredentialsRequest req, SettingsService settings, EbayClient ebay, CancellationToken ct) =>
