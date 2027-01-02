@@ -522,6 +522,13 @@ export interface SetCard {
   marketPrice?: number | null
   variants: string[]
   ownedQuantity: number
+  wanted: boolean
+}
+
+export interface SetWantsResult {
+  added: number
+  withTarget: number
+  ids: number[]
 }
 
 export type ImportStatus =

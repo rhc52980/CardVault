@@ -199,7 +199,20 @@ public sealed record SetCard(
     string? ImageSmall,
     double? MarketPrice,
     IReadOnlyList<string> Variants,
-    int OwnedQuantity);
+    int OwnedQuantity,
+    bool Wanted = false);
+
+/// <summary>
+/// Which of a set's missing cards to want. A null <paramref name="PercentBelow"/>
+/// adds them with no target price.
+/// </summary>
+public sealed record SetWantsRequest(
+    bool IncludeSecrets = false, int? PercentBelow = null, double MinPrice = 0);
+
+public sealed record SetWantsResult(
+    int Added, int WithTarget, IReadOnlyList<long> Ids, IReadOnlyList<string> CardIds);
+
+public sealed record RemoveWantsRequest(IReadOnlyList<long> Ids);
 
 public sealed record ValuePoint(string Date, double Value);
 

@@ -30,6 +30,17 @@ public static class Pricing
         "1stEdition", "1stEditionNormal", "1stEditionHolofoil",
     ];
 
+    /// <summary>The printing quoted when none is named, or null when none is listed.</summary>
+    public static string? DefaultVariant(JsonElement card)
+    {
+        if (!TryGetTcgPrices(card, out var prices)) return null;
+
+        return prices.EnumerateObject()
+            .OrderBy(p => Array.IndexOf(PreferredVariants, p.Name) is var i && i >= 0 ? i : int.MaxValue)
+            .Select(p => p.Name)
+            .FirstOrDefault();
+    }
+
     /// <summary>
     /// Price for a specific printing. Falls back to the most representative printing
     /// the card has when the requested one isn't listed, so a value still shows up
@@ -46,15 +57,10 @@ public static class Pricing
         }
         else
         {
-            var available = prices.EnumerateObject().ToList();
-            if (available.Count == 0) return default;
+            if (DefaultVariant(card) is not { } name) return default;
 
-            var pick = available
-                .OrderBy(p => Array.IndexOf(PreferredVariants, p.Name) is var i && i >= 0 ? i : int.MaxValue)
-                .First();
-
-            if (pick.Value.ValueKind != JsonValueKind.Object) return default;
-            entry = pick.Value;
+            entry = prices.GetProperty(name);
+            if (entry.ValueKind != JsonValueKind.Object) return default;
         }
 
         return new PriceSet(Num(entry, "market"), Num(entry, "low"), Num(entry, "mid"), Num(entry, "high"));

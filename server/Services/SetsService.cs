@@ -31,6 +31,10 @@ public sealed class SetsService(Db db, CatalogueService catalogue, CardCache cac
     /// the full checklist, not just what you have.
     /// </summary>
     public List<SetCard> CardsInSet(string setId)
+        => Checklist(setId).Select(c => c.Card).ToList();
+
+    /// <summary>The same page, with the full card data behind each entry.</summary>
+    public List<(string Payload, SetCard Card)> Checklist(string setId)
     {
         var cards = catalogue.PayloadsInSet(setId)
             .Select(c =>
@@ -44,13 +48,22 @@ public sealed class SetsService(Db db, CatalogueService catalogue, CardCache cac
         if (cards.Count == 0) cards = cache.FindPayloads(setId, null, null, limit: 1000);
 
         var owned = OwnedByCard();
+        var wanted = WantedCards();
 
         return cards
-            .Select(p => ToSetCard(p, owned))
-            .OrderBy(c => c.NumberSort)
-            .ThenBy(c => c.Number, StringComparer.OrdinalIgnoreCase)
+            .Select(p => (Payload: p, Card: ToSetCard(p, owned, wanted)))
+            .OrderBy(c => c.Card.NumberSort)
+            .ThenBy(c => c.Card.Number, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
+
+    /// <summary>How many cards the set says it has, not counting secret rares. 0 if unknown.</summary>
+    public int PrintedTotal(string setId)
+        => catalogue.Sets()
+            .Where(s => Text(s, "id") == setId && s.TryGetProperty("printedTotal", out var n)
+                        && n.ValueKind == JsonValueKind.Number)
+            .Select(s => s.GetProperty("printedTotal").GetInt32())
+            .FirstOrDefault();
 
     // ------------------------------------------------------------------ storage
 
@@ -147,7 +160,20 @@ public sealed class SetsService(Db db, CatalogueService catalogue, CardCache cac
         return map;
     }
 
-    private static SetCard ToSetCard(string payload, IReadOnlyDictionary<string, int> owned)
+    private HashSet<string> WantedCards()
+    {
+        using var conn = db.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT DISTINCT card_id FROM wants";
+
+        var ids = new HashSet<string>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read()) ids.Add(r.GetString(0));
+        return ids;
+    }
+
+    private static SetCard ToSetCard(
+        string payload, IReadOnlyDictionary<string, int> owned, IReadOnlySet<string> wanted)
     {
         using var doc = JsonDocument.Parse(payload);
         var card = doc.RootElement;
@@ -166,7 +192,8 @@ public sealed class SetsService(Db db, CatalogueService catalogue, CardCache cac
             ImageSmall: Text(images, "small"),
             MarketPrice: price.Market,
             Variants: Pricing.AvailableVariants(card),
-            OwnedQuantity: owned.GetValueOrDefault(id));
+            OwnedQuantity: owned.GetValueOrDefault(id),
+            Wanted: wanted.Contains(id));
     }
 
     /// <summary>

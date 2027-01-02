@@ -101,6 +101,7 @@ builder.Services.AddSingleton<ImportService>();
 builder.Services.AddSingleton<SetsService>();
 builder.Services.AddSingleton<SalesService>();
 builder.Services.AddSingleton<WantsService>();
+builder.Services.AddSingleton<SetWantsService>();
 
 // Your own photographs of your own cards, as opposed to catalogue artwork. Off
 // until switched on, so an unused feature leaves no folder behind.
@@ -373,6 +374,18 @@ app.MapGet("/api/sets/{setId}/cards", (string setId, SetsService sets) =>
 {
     var cards = sets.CardsInSet(setId);
     return cards.Count == 0 ? Results.NotFound(new { error = $"No cards found for set '{setId}'." }) : Results.Ok(cards);
+});
+
+app.MapPost("/api/sets/{setId}/wants", (
+    string setId, SetWantsRequest req, SetWantsService setWants, PriceSnapshotService snapshots) =>
+{
+    var (error, result) = setWants.AddMissing(setId, req);
+    if (result is null) return Results.BadRequest(new { error });
+
+    // Start each card's price history now, as adding one by hand does.
+    foreach (var cardId in result.CardIds) snapshots.RecordCurrentPrices(cardId);
+
+    return Results.Ok(result);
 });
 
 // ------------------------------------------------------------------ collection
@@ -725,6 +738,10 @@ app.MapPost("/api/auth/sessions/revoke-others", (HttpContext ctx, AuthService au
 // ---------------------------------------------------------------- want list
 
 app.MapGet("/api/wants", (WantsService wants) => Results.Ok(wants.List()));
+
+// Several at once, which is what undoing "add a set's missing cards" needs.
+app.MapPost("/api/wants/remove", (RemoveWantsRequest req, WantsService wants)
+    => Results.Ok(new { removed = (req.Ids ?? []).Count(wants.Delete) }));
 
 app.MapPost("/api/wants", async (
     AddWantRequest req, WantsService wants, CardCache cache, CatalogueService catalogue, JumboCards jumbo,

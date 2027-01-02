@@ -155,15 +155,36 @@ public sealed class AlertService(
 
     private List<WantItem> NewlyMet()
     {
-        var met = wants.List().Where(w => w.AtOrBelowTarget).ToList();
+        var owned = OwnedPrintings();
+        var met = wants.List().Where(w => w.AtOrBelowTarget && !AlreadyOwned(w, owned)).ToList();
         var current = met.Select(w => new Sent("want", w.CardId, w.Variant)).ToHashSet();
         var sent = SentRows();
 
-        // Back above target, or off the list: forget it, so the next drop is news.
+        // Back above target, owned, or off the list: forget it, so a later drop is news.
         foreach (var row in sent.Keys.Where(s => s.Kind == "want" && !current.Contains(s)))
             Forget(row);
 
         return met.Where(w => !sent.ContainsKey(new Sent("want", w.CardId, w.Variant))).ToList();
+    }
+
+    /// <summary>
+    /// A card scanned or imported stays on the want list, and "buy this" about a card
+    /// already in the binder is worse than silence. A copy saved under a printing the
+    /// card doesn't come in counts too: that is the card, mislabelled.
+    /// </summary>
+    private static bool AlreadyOwned(WantItem want, ILookup<string, string> owned)
+        => owned[want.CardId].Any(variant => variant == want.Variant || !want.Variants.Contains(variant));
+
+    private ILookup<string, string> OwnedPrintings()
+    {
+        using var conn = db.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT card_id, variant FROM collection WHERE quantity > 0";
+
+        var rows = new List<(string Card, string Variant)>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read()) rows.Add((r.GetString(0), r.IsDBNull(1) ? "normal" : r.GetString(1)));
+        return rows.ToLookup(x => x.Card, x => x.Variant);
     }
 
     private List<Mover> NewlyMoved()

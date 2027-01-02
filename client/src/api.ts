@@ -32,6 +32,7 @@ import type {
   SetCard,
   PriceSourceSettings,
   SetSummary,
+  SetWantsResult,
   UpdateEntryRequest,
   UpdateStatus,
   UpdateWantRequest,
@@ -469,6 +470,17 @@ export const api = {
 
   settings() {
     return fetch('/api/settings').then(json<AppSettings>)
+  },
+
+  addMissingToWants(
+    setId: string,
+    options: { includeSecrets: boolean; percentBelow: number | null; minPrice: number },
+  ) {
+    return post<SetWantsResult>(`/api/sets/${encodeURIComponent(setId)}/wants`, options)
+  },
+
+  removeWants(ids: number[]) {
+    return post<{ removed: number }>('/api/wants/remove', { ids })
   },
 
   alerts() {

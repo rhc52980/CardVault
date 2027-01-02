@@ -4,6 +4,7 @@ import { rarityClass } from '../lib/cardStyles'
 import type { SearchCard, SetCard, SetSummary } from '../types'
 import { AddCardDialog } from './AddCardDialog'
 import { CardTile } from './CardTile'
+import { WantMissing } from './WantMissing'
 
 const control =
   'rounded-lg border border-edge bg-surface px-3 py-2 text-sm text-bright focus:border-arc focus:ring-1 focus:ring-arc focus:outline-none'
@@ -314,6 +315,13 @@ function SetDetail({
             pct={completion({ ...set, ownedDistinct: ownedCount }, master).pct}
             complete={ownedCount >= (master ? set.total : set.printedTotal)}
           />
+          <WantMissing
+            setId={set.id}
+            cards={cards}
+            printedTotal={set.printedTotal}
+            master={master}
+            onChanged={() => void load()}
+          />
         </div>
       )}
 
@@ -332,7 +340,14 @@ function SetDetail({
           {visible.map((card) => {
             const owned = card.ownedQuantity > 0
             return (
-              <div key={card.cardId} className={owned ? '' : 'opacity-45 grayscale transition hover:opacity-100 hover:grayscale-0'}>
+              <div
+                key={card.cardId}
+                className={
+                  owned
+                    ? ''
+                    : `${card.wanted ? 'opacity-75' : 'opacity-45'} grayscale transition hover:opacity-100 hover:grayscale-0`
+                }
+              >
                 <CardTile
                   image={cardImage(card.cardId, 'small')}
                   fallbackImage={card.imageSmall}
@@ -347,6 +362,10 @@ function SetDetail({
                     owned ? (
                       <span className="rounded-full bg-mint/90 px-2 py-0.5 text-[11px] font-semibold text-black shadow">
                         ✓{card.ownedQuantity > 1 ? ` ×${card.ownedQuantity}` : ''}
+                      </span>
+                    ) : card.wanted ? (
+                      <span className="rounded-full bg-black/80 px-2 py-0.5 text-[11px] font-semibold text-white shadow">
+                        ★ Wanted
                       </span>
                     ) : null
                   }

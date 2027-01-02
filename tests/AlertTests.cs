@@ -179,6 +179,27 @@ public sealed class AlertTests : IDisposable
         Assert.DoesNotContain("secret-token", error);
     }
 
+    [Theory]
+    [InlineData("holofoil", 0)]        // that printing is in the binder
+    [InlineData("reverseHolofoil", 1)] // only the other one is
+    [InlineData("normal", 0)]          // a printing it doesn't come in, so mislabelled
+    public async Task A_wanted_card_already_owned_is_not_announced(string ownedVariant, int sent)
+    {
+        Save(Ntfy);
+        Execute("""
+            INSERT INTO cards (id, name, set_name, number, payload, cached_at)
+            VALUES ('base1-4', 'Charizard', 'Base', '4', $payload, $now)
+            """,
+            ("$payload", """
+                {"id":"base1-4","tcgplayer":{"prices":{"holofoil":{"market":40},"reverseHolofoil":{"market":45}}}}
+                """),
+            ("$now", DateTime.UtcNow.ToString("o")));
+        _wants.Add(new AddWantRequest("base1-4", "holofoil", TargetPrice: 50));
+        _collection.Add(new AddEntryRequest(CardId: "base1-4", Quantity: 1, Variant: ownedVariant));
+
+        Assert.Equal(sent, await Run());
+    }
+
     // --------------------------------------------------------------- owned cards
 
     [Fact]
